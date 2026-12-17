@@ -37,6 +37,55 @@ export function priceItems(requested, priceList) {
   return { items, totalPaise, days };
 }
 
+/**
+ * Discount and GST on a bill. All amounts in paise.
+ * Inclusive: listed prices already include GST, so GST is carved out of the total.
+ * Exclusive: GST is added on top of the discounted amount.
+ */
+export function computeTotals(grossPaise, discountPaise = 0, gstRate = 0, inclusive = true) {
+  if (!Number.isInteger(discountPaise) || discountPaise < 0) throw new InputError('Discount must be zero or more');
+  if (discountPaise > grossPaise) throw new InputError('Discount is more than the bill');
+  if (![0, 5, 12, 18].includes(gstRate)) throw new InputError('GST rate must be 0, 5, 12 or 18');
+  const net = grossPaise - discountPaise;
+  let taxablePaise, gstPaise;
+  if (gstRate === 0) {
+    taxablePaise = net;
+    gstPaise = 0;
+  } else if (inclusive) {
+    taxablePaise = Math.round((net * 100) / (100 + gstRate));
+    gstPaise = net - taxablePaise;
+  } else {
+    taxablePaise = net;
+    gstPaise = Math.round((net * gstRate) / 100);
+  }
+  const cgstPaise = Math.floor(gstPaise / 2);
+  return {
+    grossPaise, discountPaise, taxablePaise, gstRate, gstPaise,
+    cgstPaise, sgstPaise: gstPaise - cgstPaise, totalPaise: taxablePaise + gstPaise,
+  };
+}
+
+/** One CSV cell, safe for Excel and Tally imports (quotes, commas, formula injection). */
+export function csvCell(v) {
+  let s = String(v ?? '');
+  if (/^[=+\-@]/.test(s)) s = `'${s}`;
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+export const csvRow = (cells) => cells.map(csvCell).join(',');
+export const paiseToAmount = (p) => (p / 100).toFixed(2);
+
+/** "2026-12-17" -> that day in India time, as UTC Dates. */
+export function istDateRange(ymd) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(ymd))) throw new InputError('Pick a valid date');
+  const [y, m, d] = ymd.split('-').map(Number);
+  const start = Date.UTC(y, m - 1, d) - IST_OFFSET_MS;
+  return { start: new Date(start), end: new Date(start + 86400000) };
+}
+
+export function istYmd(date = new Date()) {
+  return new Date(date.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
 /** Due date = today + days (India time); a Sunday moves to Monday. Returns midnight IST as a Date. */
 export function dueDate(from, days) {
   const ist = new Date(from.getTime() + IST_OFFSET_MS);
@@ -78,6 +127,23 @@ export function readyMessage(order, link) {
   if (order.balancePaise > 0) lines.push(`Balance to pay: ${rupees(order.balancePaise)}`);
   lines.push(`Bill: ${link}`);
   return lines.join('\n');
+}
+
+export function receiptMessage(order, payment, link) {
+  return [
+    `Hi ${order.customerName}, we received ${rupees(payment.amountPaise)} (${payment.mode.toUpperCase()}) for Washbae order ${order.orderNo}.`,
+    `Receipt: ${payment.receiptNo}`,
+    order.balancePaise > 0 ? `Balance: ${rupees(order.balancePaise)}` : 'Fully paid. Thank you!',
+    `Bill: ${link}`,
+  ].join('\n');
+}
+
+export function reminderMessage(name, duePaise, orderNos, payUrl) {
+  return [
+    `Hi ${name}, a gentle reminder from Washbae: ${rupees(duePaise)} is pending for order${orderNos.length > 1 ? 's' : ''} ${orderNos.join(', ')}.`,
+    payUrl ? `Pay here: ${payUrl}` : 'You can pay at the shop by cash or UPI.',
+    'Thank you!',
+  ].join('\n');
 }
 
 /** "120", "120.50" -> paise. Rejects zero, negatives, and more than 2 decimals. */

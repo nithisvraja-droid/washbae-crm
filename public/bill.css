@@ -27,3 +27,15 @@ td small { font-family: var(--mono); color: var(--muted); font-size: 12px; }
 .bal { color: var(--pink-ink); font-weight: 700; }
 .btn { display: block; text-align: center; margin-top: 18px; background: var(--pink); color: #fff; font-weight: 800; text-decoration: none; padding: 15px; border-radius: 14px; border: 1.5px solid var(--ink); box-shadow: 3px 3px 0 var(--ink); }
 .foot { margin-top: 28px; text-align: center; }
+.btn.ghost { background: #fff; color: var(--ink); box-shadow: none; }
+.track { list-style: none; margin: 6px 0 18px; padding: 14px 16px; background: #fff; border: 1.5px solid var(--ink); border-radius: 14px; }
+.track li { position: relative; padding: 7px 0 7px 28px; color: var(--muted); font-size: 15px; }
+.track li::before { content: ''; position: absolute; left: 2px; top: 12px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid #c9c9cf; background: #fff; }
+.track li::after { content: ''; position: absolute; left: 8px; top: 26px; width: 2px; height: calc(100% - 14px); background: #e3e3e8; }
+.track li:last-child::after { display: none; }
+.track li.done { color: var(--ink); font-weight: 600; }
+.track li.done::before { background: var(--pink); border-color: var(--pink); }
+.track li.done::after { background: var(--pink); }
+.track small { font-family: var(--mono); font-weight: 400; color: var(--pink-ink); }
+.cancel { background: #ffe9e0; color: #b3380a; border-radius: 12px; padding: 12px 14px; font-family: var(--mono); font-size: 13px; }
+.pill.cancelled { background: #ffe9e0; color: #b3380a; }

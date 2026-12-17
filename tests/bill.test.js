@@ -98,3 +98,45 @@ test('readyMessage mentions balance only when something is due', () => {
   assert.match(readyMessage({ ...base, balancePaise: 5000 }, 'L'), /Balance to pay: ₹50/);
   assert.doesNotMatch(readyMessage({ ...base, balancePaise: 0 }, 'L'), /Balance/);
 });
+
+import { computeTotals, csvCell, istDateRange, istYmd } from '../server/bill.js';
+
+test('computeTotals: no GST, with discount', () => {
+  const t = computeTotals(41000, 1000, 0, true);
+  assert.equal(t.totalPaise, 40000);
+  assert.equal(t.gstPaise, 0);
+});
+
+test('computeTotals: 18% GST included in prices', () => {
+  const t = computeTotals(11800, 0, 18, true);
+  assert.equal(t.taxablePaise, 10000);
+  assert.equal(t.gstPaise, 1800);
+  assert.equal(t.cgstPaise + t.sgstPaise, 1800);
+  assert.equal(t.totalPaise, 11800);
+});
+
+test('computeTotals: 18% GST added on top, odd paise split', () => {
+  const t = computeTotals(10001, 0, 18, false);
+  assert.equal(t.gstPaise, 1800);
+  assert.equal(t.totalPaise, 11801);
+  const u = computeTotals(1001, 0, 5, false); // gst 50.05 -> 50
+  assert.equal(u.cgstPaise + u.sgstPaise, u.gstPaise);
+});
+
+test('computeTotals rejects bad input', () => {
+  assert.throws(() => computeTotals(1000, 2000, 0, true), InputError);
+  assert.throws(() => computeTotals(1000, 0, 7, true), InputError);
+});
+
+test('csvCell quotes commas and blocks formulas', () => {
+  assert.equal(csvCell('Ravi, Kumar'), '"Ravi, Kumar"');
+  assert.equal(csvCell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
+  assert.equal(csvCell(12), '12');
+});
+
+test('istDateRange and istYmd agree', () => {
+  const { start } = istDateRange('2026-12-17');
+  assert.equal(start.toISOString(), '2026-12-16T18:30:00.000Z');
+  assert.equal(istYmd(new Date('2026-12-16T19:00:00Z')), '2026-12-17');
+  assert.throws(() => istDateRange('17-12-2026'), InputError);
+});

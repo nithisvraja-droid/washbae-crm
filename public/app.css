@@ -150,3 +150,32 @@ input:focus, select:focus { border-color: var(--pink); box-shadow: 0 0 0 3px var
   .tiles { grid-template-columns: repeat(3, 1fr); }
   .items { grid-template-columns: 1fr 1fr; }
 }
+
+/* facility stations */
+.stages { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.stages button { padding: 12px 2px; border-radius: 12px; border: 1.5px solid var(--ink); background: #fff; font-family: var(--mono); font-size: 11px; cursor: pointer; }
+.stages button.past { background: var(--pink-soft); border-color: var(--pink); }
+.stages button.on { background: var(--pink); color: #fff; border-color: var(--pink); font-weight: 700; }
+/* tasks */
+.badge { font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.06em; padding: 3px 7px; border-radius: 6px; background: var(--ink); color: #fff; }
+.badge.delivery { background: var(--pink); }
+.o.job a { text-decoration: underline; }
+.row > select { padding: 12px 10px; }
+/* tables and bars */
+.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tbl th { text-align: left; font-family: var(--mono); font-size: 11px; text-transform: uppercase; color: var(--muted); font-weight: 400; padding: 0 0 8px; }
+.tbl td { padding: 8px 0; border-top: 1px solid var(--line); }
+.tbl .r, .tbl th.r { text-align: right; font-family: var(--mono); }
+.hbar { display: grid; grid-template-columns: 84px 1fr 32px; align-items: center; gap: 10px; padding: 5px 0; font-family: var(--mono); font-size: 12px; }
+.hbar i { display: block; height: 12px; border-radius: 6px; background: var(--ink); min-width: 3px; }
+.hbar b { text-align: right; }
+/* staff */
+.srow { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.srow:last-child { border-bottom: 0; }
+.srow .nm { flex: 1; min-width: 140px; }
+.srow .nm b { display: block; }
+.srow .nm span { font-size: 11px; }
+.srow.off .nm { opacity: 0.45; }
+.mini { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px; text-transform: uppercase; color: var(--muted); }
+.kicker a, h2 a { color: var(--pink-ink); }
+@media (min-width: 720px) { .tiles { grid-template-columns: repeat(4, 1fr); } }
