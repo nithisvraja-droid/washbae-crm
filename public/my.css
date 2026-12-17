@@ -1,0 +1,12 @@
+main { padding-bottom: 48px; }
+textarea { width: 100%; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 12px; font: inherit; font-size: 16px; min-height: 70px; resize: vertical; }
+.err { color: var(--warn); font-family: var(--mono); font-size: 13px; min-height: 1em; margin: 4px 0 10px; }
+.stars { display: flex; gap: 2px; margin-top: 8px; }
+.stars button { background: none; border: 0; font-size: 28px; color: #d6d6dc; cursor: pointer; padding: 0 2px; line-height: 1; }
+.stars button.on { color: var(--pink); }
+.gold { color: var(--pink); letter-spacing: 1px; }
+details.card summary { cursor: pointer; font-weight: 800; list-style: none; }
+details.card summary::after { content: ' +'; color: var(--pink); }
+details[open].card summary::after { content: ' −'; }
+.plist .kv { padding: 8px 0; }
+.addr { display: grid; gap: 8px; }

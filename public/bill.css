@@ -39,3 +39,16 @@ td small { font-family: var(--mono); color: var(--muted); font-size: 12px; }
 .track small { font-family: var(--mono); font-weight: 400; color: var(--pink-ink); }
 .cancel { background: #ffe9e0; color: #b3380a; border-radius: 12px; padding: 12px 14px; font-family: var(--mono); font-size: 13px; }
 .pill.cancelled { background: #ffe9e0; color: #b3380a; }
+.notes { background: #fff8d6; border-radius: 10px; padding: 10px 12px; color: var(--ink) !important; }
+.rate, .rated { background: #fff; border: 1.5px solid var(--ink); border-radius: 14px; padding: 14px 16px; margin: 0 0 18px; }
+.rate b, .rated b { display: block; margin-bottom: 6px; }
+.rated b { color: var(--pink); font-size: 22px; letter-spacing: 2px; }
+.rated span { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+.rated q { display: block; margin-top: 8px; font-style: italic; }
+.stars { display: flex; flex-direction: row-reverse; justify-content: flex-end; gap: 4px; }
+.stars input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.stars label { font-size: 34px; color: #d6d6dc; cursor: pointer; line-height: 1; }
+.stars input:checked ~ label, .stars label:hover, .stars label:hover ~ label { color: var(--pink); }
+.stars input:focus-visible + label { outline: 2px solid var(--pink); border-radius: 4px; }
+.rate textarea { width: 100%; margin-top: 10px; min-height: 64px; padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 10px; font: inherit; }
+.rate .btn { width: 100%; margin-top: 10px; font: inherit; font-weight: 800; cursor: pointer; }

@@ -179,3 +179,5 @@ input:focus, select:focus { border-color: var(--pink); box-shadow: 0 0 0 3px var
 .mini { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px; text-transform: uppercase; color: var(--muted); }
 .kicker a, h2 a { color: var(--pink-ink); }
 @media (min-width: 720px) { .tiles { grid-template-columns: repeat(4, 1fr); } }
+#apreset { flex-wrap: wrap; }
+#apreset button { flex: 1 0 33%; border-bottom: 1px solid var(--line); }

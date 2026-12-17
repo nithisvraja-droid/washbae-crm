@@ -18,7 +18,7 @@ const STATUS = { received: 'In process', ready: 'Ready', delivered: 'Delivered',
 const STAGES = [['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['ironing', 'Ironing'], ['packing', 'Packing'], ['shelf', 'Shelf']];
 const STAGE_NAME = { received: 'Received', washing: 'Washing', drycleaning: 'Dry clean', ironing: 'Ironing', packing: 'Packing', shelf: 'On shelf' };
 const MODES = ['cash', 'upi', 'card'];
-const blankDraft = () => ({ name: '', phone: '', adv: '', mode: 'cash', discount: '', address: '' });
+const blankDraft = () => ({ name: '', phone: '', adv: '', mode: 'cash', discount: '', address: '', notes: '', verified: false });
 
 const state = {
   user: null, shop: {}, prices: null, group: null, cart: new Map(), draft: blankDraft(), fromJob: null,
@@ -89,7 +89,7 @@ function shell() {
   const links = isOwner()
     ? [['dashboard', 'Today'], ['new', 'New bill'], ['orders', 'Orders'], ['tasks', 'Tasks'], ['more', 'More']]
     : [['new', 'New bill'], ['orders', 'Orders'], ['tasks', 'Tasks'], ['facility', 'Facility'], ['more', 'More']];
-  const group = { order: 'orders', dues: 'more', reports: 'more', prices: 'more', staff: 'more', settings: 'more', facility: isOwner() ? 'more' : 'facility' };
+  const group = { order: 'orders', dues: 'more', reports: 'more', analytics: 'more', customers: 'more', customer: 'more', prices: 'more', staff: 'more', settings: 'more', facility: isOwner() ? 'more' : 'facility' };
   const cur = group[here] || here;
   $('#nav').innerHTML = links.map(([k, t]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''}">${t}</a>`).join('');
 }
@@ -99,7 +99,7 @@ $('#logout').onclick = () => act(async () => {
   location.hash = '#/login';
 });
 
-const OWNER_ONLY = ['dashboard', 'reports', 'prices', 'staff', 'settings'];
+const OWNER_ONLY = ['dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings'];
 async function route() {
   const [, page, arg] = location.hash.split('/');
   if (!state.user && page !== 'login') return (location.hash = '#/login');
@@ -107,7 +107,7 @@ async function route() {
   if (!isOwner() && OWNER_ONLY.includes(page)) return (location.hash = '#/new');
   shell();
   window.scrollTo(0, 0);
-  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, prices, staff, settings, more };
+  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, more };
   try { await (pages[page] || newBill)(); } catch (e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
@@ -157,6 +157,11 @@ async function newBill(arg) {
     <h2>Items</h2>
     <div class="chips" id="groups"></div>
     <div class="items" id="items" style="margin-top:10px"></div>
+    <h2>Garment check</h2>
+    <div class="card">
+      <div class="field"><label for="gnotes">Notes (stains, damage, missing buttons, colour bleed)</label><input id="gnotes" type="text" maxlength="300" placeholder="e.g. Blue shirt: ink stain on pocket" value="${esc(d.notes)}"></div>
+      <label class="mini"><input id="gver" type="checkbox" ${d.verified ? 'checked' : ''}> Pieces counted and checked with the customer</label>
+    </div>
     <h2>Payment now <span class="muted">(optional)</span></h2>
     <div class="card">
       <div class="row">
@@ -176,6 +181,8 @@ async function newBill(arg) {
     if (d.phone.replace(/\D/g, '').length >= 10) lookup(d.phone);
   };
   $('#adv').oninput = (e) => (d.adv = e.target.value);
+  $('#gnotes').oninput = (e) => (d.notes = e.target.value);
+  $('#gver').onchange = (e) => (d.verified = e.target.checked);
   if (canDisc) $('#disc').oninput = (e) => { d.discount = e.target.value; drawItems(groups); };
   bindSeg('mode', (m) => (d.mode = m));
   $('#groups').onclick = (e) => {
@@ -242,7 +249,7 @@ async function saveBill() {
   const o = await api('/api/orders', {
     method: 'POST',
     body: {
-      customerName: d.name, customerPhone: d.phone, address: d.address, discount: d.discount,
+      customerName: d.name, customerPhone: d.phone, address: d.address, discount: d.discount, notes: d.notes, verified: d.verified,
       items: [...state.cart].map(([code, qty]) => ({ code, qty })),
       payment: d.adv.trim() ? { amount: d.adv.trim(), mode: d.mode } : undefined,
       jobId: state.fromJob?._id,
@@ -302,7 +309,7 @@ const historyText = (h) => {
   return `${what}${h.note ? ` (${h.note})` : ''}${h.by?.name ? ` · ${h.by.name}` : ''}`;
 };
 async function order(oid) {
-  const o = await api(`/api/orders/${encodeURIComponent(oid)}`);
+  const [o] = await Promise.all([api(`/api/orders/${encodeURIComponent(oid)}`), isOwner() && !state.team ? api('/api/team').then((t) => (state.team = t)) : null]);
   const b = state.banner?.id === o._id ? state.banner.type : null;
   state.banner = null;
   const late = o.status === 'received' && new Date(o.dueDate).getTime() < todayStart();
@@ -328,9 +335,11 @@ async function order(oid) {
       <div class="kv big"><span>Total</span><b>${rupees(o.totalPaise)}</b></div>
       <div class="kv"><span>Paid</span><span>${rupees(o.paidPaise)}</span></div>
       <div class="kv ${o.balancePaise > 0 ? 'bal' : ''}"><span>Balance</span><span>${rupees(o.balancePaise)}</span></div>
+      ${o.notes || o.verified ? `<p class="mono" style="font-size:12px;background:#fff8d6;border-radius:10px;padding:8px 10px;margin:10px 0 0">${o.verified ? '✓ Pieces checked with customer' : ''}${o.notes && o.verified ? '<br>' : ''}${o.notes ? `Notes: ${esc(o.notes)}` : ''}</p>` : ''}
+      ${o.feedback?.rating ? `<p class="mono" style="font-size:13px;margin:10px 0 0"><b style="color:var(--pink)">${'★'.repeat(o.feedback.rating)}${'☆'.repeat(5 - o.feedback.rating)}</b>${o.feedback.comment ? ` · “${esc(o.feedback.comment)}”` : ''}</p>` : ''}
       ${o.status === 'cancelled' ? `<p class="mono" style="color:var(--warn);font-size:13px">Cancelled: ${esc(o.cancelReason || '')}</p>` : ''}
       <div class="actions">
-        ${b === 'saved' ? '' : waBtn(o.waBill, 'Send bill on WhatsApp')}
+        ${o.waFeedback && !o.feedback?.rating ? waBtn(o.waFeedback, 'Ask for a rating on WhatsApp') : b === 'saved' ? '' : waBtn(o.waBill, 'Send bill on WhatsApp')}
         <div class="row"><a class="btn" href="${esc(o.pdfUrl)}" target="_blank" rel="noopener">PDF bill</a><a class="btn" href="${esc(o.tagUrl)}">QR tag</a></div>
         <div class="row"><button class="btn" id="copy">Copy link</button><a class="btn" href="${esc(o.billUrl)}" target="_blank" rel="noopener">Tracking page</a></div>
       </div>
@@ -338,6 +347,11 @@ async function order(oid) {
     ${o.status === 'received' ? `
     <h2>Facility · now ${STAGE_NAME[o.stage]}</h2>
     <div class="card">
+      <div class="row" style="margin-bottom:12px">
+        <div><label for="worker">Done by</label>${isOwner() ? `<select id="worker"><option value="">Not assigned</option>${(state.team || []).map((u) => `<option value="${u._id}" ${String(o.worker?.id) === String(u._id) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>`
+          : `<div class="mono" style="padding:10px 0">${o.worker?.name ? esc(o.worker.name) : '<button class="link" id="takeOrder" type="button">Take this order</button>'}</div>`}</div>
+        ${(state.shop.machines || []).length ? `<div><label for="machine">Machine</label><select id="machine"><option value="">—</option>${state.shop.machines.map((m) => `<option ${state.lastMachine === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></div>` : ''}
+      </div>
       <div class="stages">${STAGES.map(([k, t], i) => `<button type="button" data-stage="${k}" class="${k === o.stage ? 'on' : i < stageIdx ? 'past' : ''}">${t}</button>`).join('')}</div>
       <div class="row hidden" id="shelfRow" style="margin-top:12px"><input id="shelf" type="text" maxlength="10" placeholder="Shelf, e.g. A3"><button class="btn primary" id="shelfGo" style="flex:none">Put on shelf</button></div>
     </div>` : ''}
@@ -373,6 +387,14 @@ async function order(oid) {
 
   const reload = (type) => { state.banner = type ? { id: o._id, type } : null; return order(o._id); };
   $('#copy').onclick = () => act(async () => { await navigator.clipboard.writeText(o.billUrl); toast('Link copied'); });
+  $('#worker') && ($('#worker').onchange = (e) => act(async () => {
+    await api(`/api/orders/${o._id}/worker`, { method: 'POST', body: { userId: e.target.value || null } });
+    toast(e.target.value ? 'Assigned' : 'Unassigned');
+  }));
+  $('#takeOrder') && ($('#takeOrder').onclick = () => act(async () => {
+    await api(`/api/orders/${o._id}/worker`, { method: 'POST', body: {} });
+    await reload();
+  }));
   let mode = 'cash';
   bindSeg('pmode', (m) => (mode = m));
   $('#pay') && ($('#pay').onclick = () => act(async () => {
@@ -383,8 +405,10 @@ async function order(oid) {
     const stage = btn.dataset.stage;
     if (stage === 'shelf') { $('#shelfRow').classList.remove('hidden'); $('#shelf').focus(); return; }
     act(async () => {
-      await api(`/api/orders/${o._id}/stage`, { method: 'POST', body: { stage } });
-      toast(`Moved to ${STAGE_NAME[stage]}`);
+      const machine = ['washing', 'drycleaning'].includes(stage) ? ($('#machine')?.value || '') : '';
+      if (machine) state.lastMachine = machine;
+      await api(`/api/orders/${o._id}/stage`, { method: 'POST', body: { stage, machine } });
+      toast(`Moved to ${STAGE_NAME[stage]}${machine ? ` · ${machine}` : ''}`);
       await reload();
     });
   }));
@@ -518,18 +542,21 @@ async function tasks() {
 async function facility() {
   const rows = await api('/api/facility');
   const cols = [['received', 'Received'], ['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['ironing', 'Ironing'], ['packing', 'Packing']];
-  const inCol = (k) => rows.filter((o) => (o.stage || 'received') === k);
+  const mine = state.facMine && !isOwner();
+  const inCol = (k) => rows.filter((o) => (o.stage || 'received') === k && (!mine || String(o.worker?.id) === String(state.user.id)));
   view.innerHTML = `
     <h1>facility <b class="p">board</b></h1>
     <p class="kicker">Scan an order's QR tag with the camera to move it</p>
+    ${isOwner() ? '' : seg('fmine', [['all', 'All orders'], ['mine', 'My orders']], mine ? 'mine' : 'all')}
     <div class="tiles" style="margin-bottom:6px">${cols.map(([k, t]) => `<div class="tile"><div class="k">${t}</div><div class="v">${inCol(k).length}</div></div>`).join('')}</div>
     ${cols.map(([k, t]) => {
       const list = inCol(k);
       return list.length ? `<h2>${t} · ${list.length}</h2><div class="list">${list.map((o) => {
         const late = new Date(o.dueDate).getTime() < todayStart();
-        return `<a class="o" href="#/order/${o._id}"><div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${esc(o.customerName)}</span><span class="due ${late ? 'late' : ''}">${late ? 'Late' : 'By'} ${fmtDate(o.dueDate)}</span></div><div class="l2"><span>${pieces(o)} pcs</span></div></a>`;
+        return `<a class="o" href="#/order/${o._id}"><div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${esc(o.customerName)}</span><span class="due ${late ? 'late' : ''}">${late ? 'Late' : 'By'} ${fmtDate(o.dueDate)}</span></div><div class="l2"><span>${pieces(o)} pcs</span><span>${o.worker?.name ? esc(o.worker.name) : 'Unassigned'}</span></div></a>`;
       }).join('')}</div>` : '';
     }).join('') || '<p class="empty">Nothing in process. All caught up.</p>'}`;
+  bindSeg('fmine', (v) => { state.facMine = v === 'mine'; facility(); });
 }
 
 // ---------- dues ----------
@@ -558,7 +585,7 @@ async function dashboard() {
   const maxStage = Math.max(1, ...Object.values(d.stages || {}));
   view.innerHTML = `
     <h1>today at <b class="p">${esc((state.shop.shopName || 'washbae').toLowerCase())}</b></h1>
-    <p class="kicker">${fmtDate(Date.now())} · <a href="#/reports">full report</a></p>
+    <p class="kicker">${fmtDate(Date.now())} · <a href="#/reports">daily report</a> · <a href="#/analytics">week &amp; month</a></p>
     <div class="card dark hero">
       <div class="k">Billed today</div>
       <div class="v"><b>${rupees(d.today.billedPaise)}</b></div>
@@ -629,6 +656,121 @@ async function reports() {
   $('#ef').onchange = link;
   $('#et').onchange = link;
   link();
+}
+
+// ---------- owner: analytics (week, month, any range) ----------
+const hrs = (h) => (h == null ? '—' : h < 24 ? `${Math.round(h)} h` : `${(h / 24).toFixed(1)} days`);
+function rangeFor(k) {
+  const t = ymd();
+  const d = (n) => ymd(new Date(Date.now() - n * 86400000));
+  if (k === 'today') return [t, t];
+  if (k === '7') return [d(6), t];
+  if (k === '30') return [d(29), t];
+  if (k === 'month') return [`${t.slice(0, 8)}01`, t];
+  if (k === 'last') {
+    const first = new Date(`${t.slice(0, 8)}01T00:00:00Z`);
+    const prevEnd = new Date(first.getTime() - 86400000).toISOString().slice(0, 10);
+    return [`${prevEnd.slice(0, 8)}01`, prevEnd];
+  }
+  return state.aRange || [d(6), t];
+}
+async function analytics() {
+  const preset = state.aPreset || '7';
+  const [from, to] = preset === 'custom' ? state.aRange : rangeFor(preset);
+  const a = await api(`/api/analytics?from=${from}&to=${to}`);
+  const T = a.totals;
+  const maxDay = Math.max(1, ...a.byDay.map((x) => x.paise));
+  const maxSvc = Math.max(1, ...a.byService.map((x) => x.paise));
+  const STN = { washing: 'Washing', drycleaning: 'Dry clean', ironing: 'Ironing', packing: 'Packing' };
+  view.innerHTML = `
+    <h1>business <b class="p">analytics</b></h1>
+    <p class="kicker">${fmtDate(a.from + 'T12:00:00Z')} – ${fmtDate(a.to + 'T12:00:00Z')}</p>
+    ${seg('apreset', [['today', 'Today'], ['7', '7 days'], ['month', 'This month'], ['last', 'Last month'], ['30', '30 days'], ['custom', 'Custom']], preset)}
+    <div class="row ${preset === 'custom' ? '' : 'hidden'}" id="acustom" style="margin-top:10px"><div><label for="af">From</label><input id="af" type="date" value="${from}" max="${ymd()}"></div><div><label for="at">To</label><input id="at" type="date" value="${to}" max="${ymd()}"></div></div>
+    <div class="card dark hero" style="margin-top:14px">
+      <div class="k">Billed</div><div class="v"><b>${rupees(T.billedPaise)}</b></div>
+      <div class="mono" style="font-size:12px;color:#bdbdc4">${T.bills} bills · avg ${rupees(T.avgBillPaise)} · collected ${rupees(T.collectedPaise)}</div>
+    </div>
+    <div class="tiles">
+      <div class="tile"><div class="k">Customers</div><div class="v">${T.customers}</div><div class="mono" style="font-size:11px">${T.newCustomers} new · ${T.repeatCustomers} repeat</div></div>
+      <div class="tile"><div class="k">Rating</div><div class="v">${a.feedback.avg ? `${a.feedback.avg.toFixed(1)}★` : '—'}</div><div class="mono" style="font-size:11px">${a.feedback.count} ratings</div></div>
+      <div class="tile"><div class="k">Bill → ready</div><div class="v">${hrs(a.turnaround.readyHours)}</div><div class="mono" style="font-size:11px">${a.turnaround.onTimePct == null ? '' : `${a.turnaround.onTimePct}% on time`}</div></div>
+      <div class="tile"><div class="k">Bill → delivered</div><div class="v">${hrs(a.turnaround.deliveredHours)}</div></div>
+      <div class="tile"><div class="k">Discounts</div><div class="v">${rupees(T.discountPaise)}</div></div>
+      <div class="tile"><div class="k">Cancelled</div><div class="v">${T.cancelled}</div></div>
+    </div>
+    <h2>Billed per day</h2>
+    <div class="card">${a.byDay.length ? `<div class="bars">${a.byDay.slice(-31).map((x) => `<div title="${x.day}: ${rupees(x.paise)} · ${x.bills} bills"><i style="height:${Math.max(3, (x.paise / maxDay) * 100)}%"></i><span>${Number(x.day.slice(8))}</span></div>`).join('')}</div>` : '<p class="mono muted" style="margin:0;font-size:13px">No bills in this range.</p>'}</div>
+    <h2>Services</h2>
+    <div class="card">${a.byService.map((x) => `<div class="hbar"><span>${esc(x.name)}</span><i style="width:${(x.paise / maxSvc) * 100}%"></i><b>${rupees(x.paise)}</b></div>`).join('') || '<p class="mono muted" style="margin:0;font-size:13px">—</p>'}
+      ${a.topItems.length ? `<p class="mono muted" style="font-size:12px;margin:12px 0 0">Top items: ${a.topItems.map((x) => `${esc(x.name)} (${x.qty})`).join(', ')}</p>` : ''}</div>
+    <h2>Staff performance</h2>
+    <div class="card" style="overflow-x:auto">${a.staff.length ? `<table class="tbl"><tr><th>Staff</th><th class="r">Bills</th><th class="r">Billed</th><th class="r">Collected</th><th class="r">Tasks</th><th class="r">Station moves</th></tr>
+      ${a.staff.map((x) => `<tr><td>${esc(x.name)}</td><td class="r">${x.bills}</td><td class="r">${rupees(x.billedPaise)}</td><td class="r">${rupees(x.collectedPaise)}</td><td class="r">${x.jobsDone}</td><td class="r">${x.stationMoves}</td></tr>`).join('')}</table>` : '<p class="mono muted" style="margin:0;font-size:13px">No activity.</p>'}</div>
+    <h2>Facility productivity</h2>
+    <div class="card"><table class="tbl"><tr><th>Station</th><th class="r">Orders</th><th class="r">Avg time there</th></tr>
+      ${a.stations.map((x) => `<tr><td>${STN[x.stage]}</td><td class="r">${x.moves}</td><td class="r">${hrs(x.avgHours)}</td></tr>`).join('')}</table></div>
+    <h2>Machine usage</h2>
+    <div class="card">${a.machines.length ? `<table class="tbl"><tr><th>Machine</th><th class="r">Loads</th><th class="r">Pieces</th></tr>${a.machines.map((x) => `<tr><td>${esc(x.name)}</td><td class="r">${x.loads}</td><td class="r">${x.pieces}</td></tr>`).join('')}</table>`
+      : `<p class="mono muted" style="margin:0;font-size:13px">${(state.shop.machines || []).length ? 'No machine loads recorded yet. Pick a machine when moving an order to Washing or Dry clean.' : 'Add your machines in <a href="#/settings">Shop settings</a>, then pick one when moving an order to Washing.'}</p>`}</div>
+    <h2>Customer ratings</h2>
+    <div class="card">${a.feedback.recent.map((f) => `<div class="kv" style="align-items:flex-start"><span><a href="#/order/${f._id}">${esc(f.orderNo)}</a> · ${esc(f.customerName)}${f.comment ? `<br><small style="font-family:var(--sans)">“${esc(f.comment)}”</small>` : ''}</span><b style="color:var(--pink)">${'★'.repeat(f.rating)}</b></div>`).join('') || '<p class="mono muted" style="margin:0;font-size:13px">No ratings in this range.</p>'}</div>
+    <p class="mono muted" style="font-size:12px">Need the raw data? <a href="#/reports">Reports &amp; Tally export</a></p>`;
+  bindSeg('apreset', (v) => {
+    state.aPreset = v;
+    if (v === 'custom') state.aRange = [from, to];
+    analytics();
+  });
+  const custom = () => { state.aPreset = 'custom'; state.aRange = [$('#af').value, $('#at').value]; analytics(); };
+  $('#af').onchange = custom;
+  $('#at').onchange = custom;
+}
+
+// ---------- owner: customers ----------
+async function customers() {
+  const q = state.custQ || '';
+  const rows = await api(`/api/customers?q=${encodeURIComponent(q)}`);
+  view.innerHTML = `
+    <h1>your <b class="p">customers</b></h1>
+    <p class="kicker">${rows.length} customer${rows.length === 1 ? '' : 's'}${q ? ` matching “${esc(q)}”` : ''}</p>
+    <input id="cq" type="search" placeholder="Search name or mobile" value="${esc(q)}" style="margin-bottom:12px">
+    <div class="list">${rows.map((c) => `
+      <a class="o" href="#/customer/${esc(c._id)}"><div class="l1"><span><b>${esc(c.name)}</b> · <span class="mono">${esc(c._id)}</span></span><span class="mono">${rupees(c.billedPaise)}</span></div>
+        <div class="l2"><span>${c.orders} order${c.orders === 1 ? '' : 's'} · last ${fmtDate(c.lastAt)}${c.portal ? ' · uses app' : ''}</span>${c.duePaise > 0 ? `<span class="bal">${rupees(c.duePaise)} due</span>` : ''}</div></a>`).join('') || '<p class="empty">No customers yet.</p>'}</div>
+    <h2>Send an offer on WhatsApp</h2>
+    <div class="card">
+      <div class="field"><label for="offer">Message</label><input id="offer" type="text" maxlength="400" value="${esc(state.offer || `Hi! ${state.shop.shopName || 'Washbae'} offer: 10% off dry cleaning this week. Book a free pickup: ${location.origin}/my`)}"></div>
+      <button class="btn black block" id="prep">Prepare messages</button>
+      <div id="offerList" class="list" style="margin-top:12px"></div>
+      <p class="mono muted" style="font-size:11px;margin:8px 0 0">Only customers who haven't turned off offers. Tap each one to send from WhatsApp.</p>
+    </div>`;
+  let t;
+  $('#cq').oninput = (e) => { clearTimeout(t); t = setTimeout(() => { state.custQ = e.target.value.trim(); customers().then(() => { const i = $('#cq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }); }, 350); };
+  $('#prep').onclick = () => {
+    state.offer = $('#offer').value.trim();
+    const list = rows.filter((c) => c.promos);
+    $('#offerList').innerHTML = list.map((c) => `<a class="o" href="https://wa.me/91${esc(c._id)}?text=${encodeURIComponent(state.offer.replace(/^Hi!/, `Hi ${c.name}!`))}" target="_blank" rel="noopener" data-sent><div class="l1"><b>${esc(c.name)}</b><span class="mono">Send →</span></div></a>`).join('') || '<p class="empty">No customers to message.</p>';
+    $$('[data-sent]').forEach((a) => (a.onclick = () => { a.style.opacity = 0.45; a.querySelector('.mono').textContent = 'Sent ✓'; }));
+  };
+}
+async function customer(phone) {
+  const c = await api(`/api/customers/${encodeURIComponent(phone)}`);
+  view.innerHTML = `
+    <h1>${esc((c.name || 'customer').toLowerCase())}</h1>
+    <p class="kicker"><a href="tel:+91${esc(c.phone)}">${esc(c.phone)}</a>${c.since ? ` · customer since ${fmtDate(c.since)}` : ''}${c.portal ? ' · uses the customer app' : ''}</p>
+    <div class="tiles">
+      <div class="tile"><div class="k">Orders</div><div class="v">${c.orders.length}</div></div>
+      <div class="tile"><div class="k">Billed</div><div class="v">${rupees(c.billedPaise)}</div></div>
+      <div class="tile ${c.duePaise ? 'pink' : ''}"><div class="k">Due</div><div class="v">${rupees(c.duePaise)}</div></div>
+      <div class="tile"><div class="k">Rating</div><div class="v">${c.rating ? `${c.rating.toFixed(1)}★` : '—'}</div></div>
+    </div>
+    ${c.addresses.length ? `<h2>Addresses</h2><div class="card">${c.addresses.map((a) => `<div class="kv"><span>${esc(a)}</span><a class="link" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a)}" target="_blank" rel="noopener">Map</a></div>`).join('')}</div>` : ''}
+    <p class="mono muted" style="font-size:12px">${c.promos ? 'Happy to get offers on WhatsApp' : 'Turned off offers'}</p>
+    <div class="row" style="margin:6px 0 4px"><a class="btn wa" href="https://wa.me/91${esc(c.phone)}" target="_blank" rel="noopener">WhatsApp</a><a class="btn" href="#/new" id="billThem">New bill</a></div>
+    <h2>Orders</h2>
+    <div class="list">${c.orders.map((o) => `<a class="o" href="#/order/${o._id}"><div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${fmtDate(o.createdAt)}</span><span class="pill ${o.status}">${STATUS[o.status]}</span></div>
+      <div class="l2"><span>${pieces(o)} pcs · ${rupees(o.totalPaise)}${o.feedback?.rating ? ` · <b style="color:var(--pink)">${'★'.repeat(o.feedback.rating)}</b>` : ''}</span>${o.balancePaise > 0 && o.status !== 'cancelled' ? `<span class="bal">${rupees(o.balancePaise)} due</span>` : ''}</div></a>`).join('') || '<p class="empty">No orders yet.</p>'}</div>`;
+  $('#billThem').onclick = () => { state.draft = { ...blankDraft(), name: c.name || '', phone: c.phone, address: c.addresses[0] || '' }; };
 }
 
 // ---------- owner: price list ----------
@@ -733,12 +875,14 @@ async function settings() {
       <div class="field"><label for="sgstin">GSTIN (leave empty if not registered)</label><input id="sgstin" type="text" maxlength="15" value="${esc(s.gstin)}" style="text-transform:uppercase"></div>
       <div class="row"><div class="field"><label for="srate">GST rate</label><select id="srate">${[0, 5, 12, 18].map((r) => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r ? `${r}%` : 'No GST'}</option>`).join('')}</select></div>
         <div class="field"><label for="sincl">Prices</label><select id="sincl"><option value="1" ${s.gstInclusive !== false ? 'selected' : ''}>Include GST</option><option value="0" ${s.gstInclusive === false ? 'selected' : ''}>GST added on top</option></select></div></div>
+      <div class="field"><label for="smach">Machines (comma separated, for usage tracking)</label><input id="smach" type="text" maxlength="400" placeholder="Washer 1, Washer 2, Dry clean machine" value="${esc((s.machines || []).join(', '))}"></div>
       <div class="field"><label for="sfoot">Bill footer</label><input id="sfoot" type="text" maxlength="200" value="${esc(s.billFooter)}"></div>
       <button class="btn primary block">Save settings</button>
     </form>
-    <h2>Customer booking link</h2>
+    <h2>Customer links</h2>
     <div class="card">
       <p class="mono" style="margin:0 0 10px;font-size:13px;word-break:break-all">${esc(bookUrl)}</p>
+      <p class="mono muted" style="margin:0 0 10px;font-size:12px">Customers log in at ${esc(location.origin)}/my with their mobile and any bill number.</p>
       <div class="row"><button class="btn" id="copyBook">Copy link</button><a class="btn wa" href="https://wa.me/?text=${encodeURIComponent(`Book a free laundry pickup from ${s.shopName}: ${bookUrl}`)}" target="_blank" rel="noopener">Share on WhatsApp</a></div>
     </div>`;
   $('#copyBook').onclick = () => act(async () => { await navigator.clipboard.writeText(bookUrl); toast('Link copied'); });
@@ -747,7 +891,7 @@ async function settings() {
     act(async () => {
       state.shop = await api('/api/settings', { method: 'PATCH', body: {
         shopName: $('#sname').value, address: $('#saddr').value, phone: $('#sphone').value, upiId: $('#supi').value,
-        gstin: $('#sgstin').value, gstRate: Number($('#srate').value), gstInclusive: $('#sincl').value === '1', billFooter: $('#sfoot').value,
+        gstin: $('#sgstin').value, gstRate: Number($('#srate').value), gstInclusive: $('#sincl').value === '1', billFooter: $('#sfoot').value, machines: $('#smach').value,
       } });
       state.prices = null;
       toast('Settings saved');
@@ -759,6 +903,8 @@ async function settings() {
 function more() {
   const items = isOwner()
     ? [['facility', 'Facility board', 'Orders by station: washing, ironing, packing'], ['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'],
+      ['analytics', 'Week & month analytics', 'Trends, services, staff performance, machines, ratings'],
+      ['customers', 'Customers', 'Customer list, history, WhatsApp offers'],
       ['reports', 'Reports & exports', 'Daily collections, staff cash, Tally CSV'], ['prices', 'Price list', 'Prices and ready-by days'],
       ['staff', 'Staff', 'Add staff, PINs, discount permission'], ['settings', 'Shop settings', 'GST, UPI, bill details, booking link']]
     : [['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'], ['facility', 'Facility board', 'Orders by station']];
@@ -766,6 +912,7 @@ function more() {
     <h1>more <b class="p">tools</b></h1>
     <p class="kicker">Logged in as ${esc(state.user.name)}</p>
     <div class="list">${items.map(([k, t, d]) => `<a class="o" href="#/${k}"><div class="l1"><b>${t}</b><span>→</span></div><div class="l2"><span>${d}</span></div></a>`).join('')}
+      <a class="o" href="/my" target="_blank" rel="noopener"><div class="l1"><b>Customer account page</b><span>↗</span></div><div class="l2"><span>Customers track orders, pay, rate and book</span></div></a>
       <a class="o" href="/book" target="_blank" rel="noopener"><div class="l1"><b>Customer booking page</b><span>↗</span></div><div class="l2"><span>What customers see when they book a pickup</span></div></a>
     </div>`;
 }

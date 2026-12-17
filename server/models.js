@@ -29,6 +29,7 @@ const settingsSchema = new Schema(
     gstRate: { type: Number, enum: [0, 5, 12, 18], default: 0 },
     gstInclusive: { type: Boolean, default: true },
     billFooter: { type: String, default: 'Thank you! Please collect your clothes within 15 days.' },
+    machines: { type: [String], default: [] }, // e.g. "Washer 1", for machine usage reports
     secret: { type: String, select: false }, // signs login cookies; made once, kept in the database
   },
   { timestamps: true }
@@ -62,7 +63,8 @@ const paymentSchema = new Schema(
   },
   { _id: false }
 );
-const historySchema = new Schema({ status: String, at: { type: Date, default: Date.now }, by: who, note: String }, { _id: false });
+const historySchema = new Schema({ status: String, at: { type: Date, default: Date.now }, by: who, note: String, machine: String }, { _id: false });
+const feedbackSchema = new Schema({ rating: { type: Number, min: 1, max: 5 }, comment: String, at: { type: Date, default: Date.now } }, { _id: false });
 
 export const STATUSES = ['received', 'ready', 'delivered', 'cancelled'];
 // Facility stages an order moves through before it is ready. Reaching 'shelf' marks the order ready.
@@ -93,6 +95,10 @@ const orderSchema = new Schema(
     stage: { type: String, enum: STAGES, default: 'received' },
     shelf: { type: String, default: '' },
     address: { type: String, default: '' },
+    notes: { type: String, default: '' }, // garment notes at intake: stains, damage, missing buttons
+    verified: { type: Boolean, default: false }, // pieces counted and checked with the customer
+    worker: who, // who processes this order in the facility
+    feedback: feedbackSchema,
     dueDate: Date,
     token: { type: String, required: true, unique: true },
     createdBy: who,
@@ -127,6 +133,18 @@ const jobSchema = new Schema(
 jobSchema.index({ status: 1, createdAt: -1 });
 jobSchema.index({ 'assignedTo.id': 1, status: 1 });
 
+// Customer accounts for the portal. Orders still carry the name and phone, so old orders work without one.
+const customerSchema = new Schema(
+  {
+    phone: { type: String, required: true, unique: true },
+    name: { type: String, default: '', trim: true },
+    addresses: { type: [String], default: [] },
+    promos: { type: Boolean, default: true }, // happy to get offers on WhatsApp
+    lastLoginAt: Date,
+  },
+  { timestamps: true }
+);
+
 const counterSchema = new Schema({ _id: String, seq: { type: Number, default: 0 } });
 
 export const User = model('User', userSchema);
@@ -135,6 +153,7 @@ export const Price = model('Price', priceSchema);
 export const Order = model('Order', orderSchema);
 export const Counter = model('Counter', counterSchema);
 export const Job = model('Job', jobSchema);
+export const Customer = model('Customer', customerSchema);
 
 // Atomic counters: two bills or receipts at the same moment never share a number.
 async function next(name) {

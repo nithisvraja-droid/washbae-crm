@@ -8,7 +8,7 @@ import { createHmac, randomBytes, timingSafeEqual, createHash } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import {
-  User, Settings, Order, Price, Job, STAGES, nextOrderNo, nextReceiptNo, nextJobNo, getSettings, seedPrices,
+  User, Settings, Order, Price, Job, Customer, STAGES, nextOrderNo, nextReceiptNo, nextJobNo, getSettings, seedPrices,
 } from './models.js';
 import {
   InputError, normalizePhone, priceItems, computeTotals, dueDate, istDayRange, istDateRange, istYmd, rupees, formatDate,
@@ -44,6 +44,7 @@ async function shop() {
 const hmac = (s) => createHmac('sha256', SECRET).update(s).digest('base64url');
 const pinKey = (pin) => hmac(`pin|${pin}`);
 const sign = (u) => `${u._id}.${hmac(`${u._id}|${u.pinKey}`)}`;
+const custSig = (phone) => hmac(`cust|${phone}`);
 const same = (a, b) => {
   const x = createHash('sha256').update(String(a)).digest();
   const y = createHash('sha256').update(String(b)).digest();
@@ -75,6 +76,7 @@ app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(compression());
 app.use(express.json({ limit: '20kb' }));
+app.use(express.urlencoded({ extended: false, limit: '5kb' }));
 app.use(cookieParser());
 app.use(wrap(async (req, res, next) => {
   res.set({
@@ -89,6 +91,9 @@ app.use(wrap(async (req, res, next) => {
     const u = await User.findById(id).lean();
     if (u?.active && same(req.cookies.wb, sign(u))) req.user = u;
   }
+  // Customer portal login: phone + signature, kept apart from the staff cookie.
+  const [cp, cs] = String(req.cookies.wc || '').split('.');
+  if (cp && cs && /^\d{10}$/.test(cp) && same(cs, custSig(cp))) req.customer = cp;
   next();
 }));
 
@@ -118,6 +123,7 @@ function view(o, req) {
     tagUrl: `/tag/${o._id}`,
     waBill: whatsappLink(o.customerPhone, billMessage(o, billUrl)),
     waReady: whatsappLink(o.customerPhone, readyMessage(o, billUrl)),
+    waFeedback: o.status === 'delivered' ? whatsappLink(o.customerPhone, `Hi ${o.customerName}, your order ${o.orderNo} has been delivered. Thank you! Could you rate us? It takes 10 seconds: ${billUrl}`) : null,
     waReceipt: last ? whatsappLink(o.customerPhone, receiptMessage(o, { ...last, receiptNo: last.receiptNo || '—' }, billUrl)) : null,
   };
 }
@@ -127,7 +133,7 @@ app.get('/healthz', (req, res) => res.json({ ok: mongoose.connection.readyState 
 // ---------- session ----------
 const publicShop = (s) => ({
   shopName: s.shopName, address: s.address, phone: s.phone, upiId: s.upiId, gstin: s.gstin,
-  gstRate: s.gstRate, gstInclusive: s.gstInclusive, billFooter: s.billFooter,
+  gstRate: s.gstRate, gstInclusive: s.gstInclusive, billFooter: s.billFooter, machines: s.machines || [],
 });
 app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const pin = String(req.body?.pin || '').trim();
@@ -170,6 +176,11 @@ app.patch('/api/settings', needLogin, needOwner, wrap(async (req, res) => {
     set.gstRate = r;
   }
   if (b.gstInclusive !== undefined) set.gstInclusive = Boolean(b.gstInclusive);
+  if (b.machines !== undefined) {
+    const list = (Array.isArray(b.machines) ? b.machines : String(b.machines).split(',')).map((m) => text(m, 30, 'machine name')).filter(Boolean);
+    if (list.length > 20) throw new InputError('Up to 20 machines');
+    set.machines = [...new Set(list)];
+  }
   await Settings.updateOne({ _id: 'shop' }, { $set: set });
   shopCache = null;
   res.json(publicShop(await shop()));
@@ -262,8 +273,27 @@ app.get('/api/customers', needLogin, wrap(async (req, res) => {
   res.json(await Order.aggregate([
     { $match: match }, { $sort: { createdAt: -1 } },
     { $group: { _id: '$customerPhone', name: { $first: '$customerName' }, orders: { $sum: 1 }, billedPaise: { $sum: '$totalPaise' }, duePaise: { $sum: '$balancePaise' }, lastAt: { $first: '$createdAt' } } },
-    { $sort: { lastAt: -1 } }, { $limit: 100 },
-  ]));
+    { $sort: { lastAt: -1 } }, { $limit: 200 },
+  ]).then(async (rows) => {
+    const prof = new Map((await Customer.find({ phone: { $in: rows.map((r) => r._id) } }).select('phone promos lastLoginAt').lean()).map((c) => [c.phone, c]));
+    return rows.map((r) => ({ ...r, promos: prof.get(r._id)?.promos !== false, portal: !!prof.get(r._id)?.lastLoginAt }));
+  }));
+}));
+app.get('/api/customers/:phone', needLogin, wrap(async (req, res) => {
+  const phone = normalizePhone(req.params.phone);
+  const [c, orders] = await Promise.all([
+    Customer.findOne({ phone }).lean(),
+    Order.find({ customerPhone: phone }).sort({ createdAt: -1 }).limit(100).select('orderNo customerName createdAt status totalPaise balancePaise feedback items.qty').lean(),
+  ]);
+  if (!c && !orders.length) throw new InputError('Customer not found');
+  const live = orders.filter((o) => o.status !== 'cancelled');
+  const rated = orders.filter((o) => o.feedback?.rating);
+  res.json({
+    phone, name: c?.name || orders[0]?.customerName, addresses: c?.addresses || [], promos: c?.promos !== false, portal: !!c?.lastLoginAt,
+    since: orders[orders.length - 1]?.createdAt || c?.createdAt, orders,
+    billedPaise: live.reduce((n, o) => n + o.totalPaise, 0), duePaise: live.reduce((n, o) => n + o.balancePaise, 0),
+    rating: rated.length ? rated.reduce((n, o) => n + o.feedback.rating, 0) / rated.length : null,
+  });
 }));
 
 // ---------- orders ----------
@@ -302,8 +332,10 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
     paidPaise, balancePaise: t.totalPaise - paidPaise, payments,
     status: 'received', stage: 'received', history: [{ status: 'received', by: me(req) }],
     address: text(b.address || job?.address, 200, 'address'),
+    notes: text(b.notes, 300, 'garment notes'), verified: Boolean(b.verified),
     dueDate: dueDate(new Date(), days), token: randomBytes(16).toString('base64url'), createdBy: me(req),
   });
+  await Customer.updateOne({ phone: customerPhone }, { $setOnInsert: { name: customerName, addresses: order.address ? [order.address] : [] } }, { upsert: true }).catch(() => {});
   if (job) {
     await Job.updateOne({ _id: job._id }, {
       $set: { status: 'done', order: order._id, orderNo, ...(job.assignedTo?.id ? {} : { assignedTo: me(req) }) },
@@ -325,7 +357,7 @@ app.get('/api/orders', needLogin, wrap(async (req, res) => {
     filter.$or = [{ orderNo: rx }, { customerName: rx }, { customerPhone: rx }];
   }
   res.json(await Order.find(filter).sort({ createdAt: -1 }).limit(100)
-    .select('orderNo customerName customerPhone totalPaise balancePaise status stage shelf dueDate createdAt items.qty').lean());
+    .select('orderNo customerName customerPhone totalPaise balancePaise status stage shelf dueDate createdAt items.qty worker').lean());
 }));
 
 app.get('/api/orders/:id', needLogin, wrap(async (req, res) => {
@@ -381,10 +413,13 @@ app.post('/api/orders/:id/stage', needLogin, wrap(async (req, res) => {
   if (!STAGES.includes(stage) || stage === 'received') throw new InputError('Unknown stage');
   const shelf = text(req.body?.shelf, 10, 'shelf');
   if (stage === 'shelf' && !shelf) throw new InputError('Enter the shelf (for example A3)');
+  let machine = text(req.body?.machine, 30, 'machine');
+  if (machine && !((await shop()).machines || []).includes(machine)) throw new InputError('Unknown machine');
+  if (!['washing', 'drycleaning'].includes(stage)) machine = '';
   const set = { stage, ...(stage === 'shelf' ? { shelf: shelf.toUpperCase(), status: 'ready' } : {}) };
   const o = await Order.findOneAndUpdate(
     { _id: oid(req.params.id), status: 'received' },
-    { $set: set, $push: { history: { status: stage === 'shelf' ? 'ready' : stage, at: new Date(), by: me(req), note: stage === 'shelf' ? `Shelf ${set.shelf}` : undefined } } },
+    { $set: set, $push: { history: { status: stage === 'shelf' ? 'ready' : stage, at: new Date(), by: me(req), note: stage === 'shelf' ? `Shelf ${set.shelf}` : machine || undefined, machine: machine || undefined } } },
     { new: true, lean: true }
   );
   if (!o) throw new InputError('Only orders still in process can move between stations');
@@ -405,7 +440,24 @@ app.post('/api/orders/:id/cancel', needLogin, needOwner, wrap(async (req, res) =
 
 app.get('/api/facility', needLogin, wrap(async (req, res) => {
   res.json(await Order.find({ status: 'received' }).sort({ dueDate: 1 })
-    .select('orderNo customerName stage dueDate items.qty').lean());
+    .select('orderNo customerName stage dueDate items.qty worker').lean());
+}));
+
+// Facility: who processes an order. The owner assigns anyone; staff can take an order themselves.
+app.post('/api/orders/:id/worker', needLogin, wrap(async (req, res) => {
+  let worker = null;
+  if (req.user.role === 'owner' && req.body?.userId) {
+    const u = await User.findOne({ _id: oid(req.body.userId, 'Staff member'), active: true }).lean();
+    if (!u) throw new InputError('Staff member not found');
+    worker = { id: u._id, name: u.name };
+  } else if (!(req.user.role === 'owner' && req.body?.userId === null)) worker = me(req);
+  const o = await Order.findOneAndUpdate({ _id: oid(req.params.id), status: { $in: ['received', 'ready'] } },
+    worker ? { $set: { worker } } : { $unset: { worker: 1 } }, { new: true, lean: true });
+  if (!o) throw new InputError('Only open orders can be assigned');
+  res.json(view(o, req));
+}));
+app.get('/api/team', needLogin, wrap(async (req, res) => {
+  res.json((await User.find({ active: true }).sort({ role: 1, name: 1 }).select('name role').lean()));
 }));
 
 // ---------- dues ----------
@@ -479,6 +531,92 @@ app.get('/api/export/:type', needLogin, needOwner, wrap(async (req, res) => {
   } else throw new InputError('Unknown export');
   res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="washbae-${req.params.type.replace('.csv', '')}-${day(from)}-to-${day(to - 1)}.csv"` });
   res.send('\ufeff' + rows.map(csvRow).join('\r\n'));
+}));
+
+// ---------- analytics: any range (today, week, month, custom) ----------
+const H = 3600000;
+app.get('/api/analytics', needLogin, needOwner, wrap(async (req, res) => {
+  const from = istDateRange(String(req.query.from || istYmd())).start;
+  const to = istDateRange(String(req.query.to || istYmd())).end;
+  if (to <= from) throw new InputError('The start date must be before the end date');
+  if (to - from > 370 * 86400000) throw new InputError('Pick a range of one year or less');
+  const range = { $gte: from, $lt: to };
+  const [money, orders, jobs, rated] = await Promise.all([
+    dayReport(from, to),
+    Order.find({ createdAt: range, status: { $ne: 'cancelled' } })
+      .select('orderNo customerPhone totalPaise items createdAt createdBy history status dueDate').lean(),
+    Job.aggregate([{ $match: { status: 'done', updatedAt: range } }, { $group: { _id: { $ifNull: ['$assignedTo.name', 'Unassigned'] }, n: { $sum: 1 } } }]),
+    Order.find({ 'feedback.at': range }).sort({ 'feedback.at': -1 }).select('orderNo customerName feedback').lean(),
+  ]);
+  const phones = [...new Set(orders.map((o) => o.customerPhone))];
+  const firsts = await Order.aggregate([{ $match: { customerPhone: { $in: phones } } }, { $group: { _id: '$customerPhone', first: { $min: '$createdAt' }, n: { $sum: 1 } } }]);
+  const newCustomers = firsts.filter((f) => f.first >= from).length;
+
+  const byDay = {}, byService = {}, byItem = {}, staff = {}, stations = {}, machines = {};
+  const S = (k) => (staff[k] = staff[k] || { name: k, bills: 0, billedPaise: 0, collectedPaise: 0, jobsDone: 0, stationMoves: 0 });
+  let readySum = 0, readyN = 0, delivSum = 0, delivN = 0, onTime = 0;
+  for (const o of orders) {
+    const d = istYmd(o.createdAt);
+    byDay[d] = byDay[d] || { day: d, bills: 0, paise: 0 };
+    byDay[d].bills++; byDay[d].paise += o.totalPaise;
+    const pcs = o.items.reduce((n, i) => n + i.qty, 0);
+    for (const i of o.items) {
+      const g = i.service || 'Other';
+      byService[g] = byService[g] || { name: g, qty: 0, paise: 0 };
+      byService[g].qty += i.qty; byService[g].paise += i.linePaise;
+      byItem[i.name] = byItem[i.name] || { name: i.name, qty: 0, paise: 0 };
+      byItem[i.name].qty += i.qty; byItem[i.name].paise += i.linePaise;
+    }
+    const st = S(o.createdBy?.name || 'Before staff logins');
+    st.bills++; st.billedPaise += o.totalPaise;
+    const h = [...(o.history || [])].sort((a, b) => new Date(a.at) - new Date(b.at));
+    h.forEach((e, idx) => {
+      if (['washing', 'drycleaning', 'ironing', 'packing'].includes(e.status)) {
+        const next = h[idx + 1];
+        stations[e.status] = stations[e.status] || { stage: e.status, moves: 0, hours: 0, timed: 0 };
+        stations[e.status].moves++;
+        if (next) { stations[e.status].hours += (new Date(next.at) - new Date(e.at)) / H; stations[e.status].timed++; }
+        if (e.by?.name) S(e.by.name).stationMoves++;
+        if (e.machine) {
+          machines[e.machine] = machines[e.machine] || { name: e.machine, loads: 0, pieces: 0 };
+          machines[e.machine].loads++; machines[e.machine].pieces += pcs;
+        }
+      }
+    });
+    const ready = h.find((e) => e.status === 'ready');
+    const deliv = h.find((e) => e.status === 'delivered');
+    if (ready) {
+      readySum += (new Date(ready.at) - new Date(o.createdAt)) / H; readyN++;
+      if (o.dueDate && new Date(ready.at) < istDateRange(istYmd(new Date(o.dueDate))).end) onTime++;
+    }
+    if (deliv) { delivSum += (new Date(deliv.at) - new Date(o.createdAt)) / H; delivN++; }
+  }
+  for (const p of money.payments) S(p.by?.name || 'Before staff logins').collectedPaise += p.amountPaise;
+  for (const j of jobs) S(j._id).jobsDone += j.n;
+  const collected = money.collected.cash + money.collected.upi + money.collected.card;
+  const top = (o, n) => Object.values(o).sort((a, b) => b.paise - a.paise).slice(0, n);
+  res.json({
+    from: istYmd(from), to: istYmd(new Date(to - 1)),
+    totals: {
+      bills: money.bills, cancelled: money.cancelled, billedPaise: money.billedPaise, discountPaise: money.discountPaise, gstPaise: money.gstPaise,
+      collectedPaise: collected, collected: money.collected, avgBillPaise: money.bills ? Math.round(money.billedPaise / money.bills) : 0,
+      customers: phones.length, newCustomers, repeatCustomers: phones.length - newCustomers,
+    },
+    byDay: Object.values(byDay).sort((a, b) => a.day.localeCompare(b.day)),
+    byService: top(byService, 10), topItems: top(byItem, 8),
+    staff: Object.values(staff).sort((a, b) => b.billedPaise - a.billedPaise),
+    turnaround: {
+      readyHours: readyN ? readySum / readyN : null, deliveredHours: delivN ? delivSum / delivN : null,
+      onTimePct: readyN ? Math.round((onTime / readyN) * 100) : null, readyN,
+    },
+    stations: ['washing', 'drycleaning', 'ironing', 'packing'].map((k) => stations[k] || { stage: k, moves: 0, hours: 0, timed: 0 })
+      .map((x) => ({ stage: x.stage, moves: x.moves, avgHours: x.timed ? x.hours / x.timed : null })),
+    machines: Object.values(machines).sort((a, b) => b.loads - a.loads),
+    feedback: {
+      count: rated.length, avg: rated.length ? rated.reduce((n, o) => n + o.feedback.rating, 0) / rated.length : null,
+      recent: rated.slice(0, 10).map((o) => ({ _id: o._id, orderNo: o.orderNo, customerName: o.customerName, ...o.feedback })),
+    },
+  });
 }));
 
 // ---------- owner dashboard ----------
@@ -588,6 +726,7 @@ app.post('/api/public/book', rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, sta
     address: text(b.address, 200, 'your address', true), slot: text(b.slot, 60, 'time slot'), notes: text(b.notes, 200, 'notes'),
     history: [{ status: 'open', note: 'Booked online by the customer' }],
   });
+  await Customer.updateOne({ phone: job.customerPhone }, { $setOnInsert: { name: job.customerName, addresses: [job.address] } }, { upsert: true }).catch(() => {});
   const s = await shop();
   const shopPhone = String(s.phone || '').replace(/\D/g, '').slice(-10);
   res.status(201).json({
@@ -618,6 +757,80 @@ app.get('/tag/:id', wrap(async (req, res) => {
 <div class="sheet">${Array.from({ length: copies }, (_, i) => tag(i)).join('')}</div><script src="/print.js"></script></body></html>`);
 }));
 
+// ---------- customer portal (/my): login with mobile + any bill or booking number ----------
+const needCustomer = (req, res, next) => (req.customer ? next() : res.status(401).json({ error: 'Please log in' }));
+const custLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
+app.get('/api/public/prices', wrap(async (req, res) => {
+  res.json(await Price.find({ active: true }).sort({ sort: 1, group: 1, name: 1 }).select('-_id group name pricePaise days').lean());
+}));
+app.post('/api/my/login', custLimit, wrap(async (req, res) => {
+  const phone = normalizePhone(req.body?.phone);
+  const ref = String(req.body?.ref || '').trim().toUpperCase().replace(/\s/g, '').slice(0, 12);
+  const ok = /^WB-\d+$/.test(ref) ? await Order.exists({ customerPhone: phone, orderNo: ref })
+    : /^J-\d+$/.test(ref) ? await Job.exists({ customerPhone: phone, jobNo: ref }) : null;
+  if (!ok) return res.status(401).json({ error: "That number and bill don't match. Use a bill number (WB-…) or booking number (J-…) sent to this mobile." });
+  const last = (await Order.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean())
+    || (await Job.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean());
+  await Customer.updateOne({ phone }, { $set: { lastLoginAt: new Date() }, $setOnInsert: { name: last?.customerName || '', addresses: last?.address ? [last.address] : [] } }, { upsert: true });
+  res.cookie('wc', `${phone}.${custSig(phone)}`, COOKIE).json({ ok: true });
+}));
+app.post('/api/my/logout', (req, res) => res.clearCookie('wc', COOKIE).json({ ok: true }));
+app.get('/api/my', needCustomer, wrap(async (req, res) => {
+  const phone = req.customer;
+  const s = await shop();
+  const [c, orders, jobs] = await Promise.all([
+    Customer.findOne({ phone }).lean(),
+    Order.find({ customerPhone: phone }).sort({ createdAt: -1 }).limit(100)
+      .select('orderNo customerName createdAt status stage shelf totalPaise paidPaise balancePaise token payments items.qty feedback dueDate').lean(),
+    Job.find({ customerPhone: phone, type: 'pickup', status: { $in: ['open', 'assigned'] } }).sort({ createdAt: -1 }).select('jobNo slot status address createdAt').lean(),
+  ]);
+  const duePaise = orders.filter((o) => o.status !== 'cancelled').reduce((n, o) => n + o.balancePaise, 0);
+  res.json({
+    profile: { phone, name: c?.name || orders[0]?.customerName || '', addresses: c?.addresses || [], promos: c?.promos !== false },
+    shop: { shopName: s.shopName, phone: s.phone, address: s.address },
+    duePaise, payAll: s.upiId && duePaise > 0 ? upiLink(s.upiId, s.shopName, duePaise, 'Dues') : null,
+    orders: orders.map(({ token, payments, items, ...o }) => ({ ...o, pieces: items.reduce((n, i) => n + i.qty, 0), billUrl: `/b/${token}` })),
+    payments: orders.flatMap((o) => (o.payments || []).map((p) => ({ orderNo: o.orderNo, receiptNo: p.receiptNo, amountPaise: p.amountPaise, mode: p.mode, at: p.at })))
+      .sort((a, b) => new Date(b.at) - new Date(a.at)),
+    bookings: jobs,
+  });
+}));
+app.patch('/api/my/profile', needCustomer, wrap(async (req, res) => {
+  const b = req.body || {};
+  const set = {};
+  if (b.name !== undefined) set.name = text(b.name, 60, 'your name', true);
+  if (b.addresses !== undefined) {
+    if (!Array.isArray(b.addresses) || b.addresses.length > 3) throw new InputError('Up to 3 addresses');
+    set.addresses = b.addresses.map((a) => text(a, 200, 'address')).filter(Boolean);
+  }
+  if (b.promos !== undefined) set.promos = Boolean(b.promos);
+  await Customer.updateOne({ phone: req.customer }, { $set: set }, { upsert: true });
+  res.json({ ok: true });
+}));
+app.post('/api/my/book', needCustomer, rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
+  const b = req.body || {};
+  const c = await Customer.findOne({ phone: req.customer }).lean();
+  const job = await Job.create({
+    jobNo: await nextJobNo(), type: 'pickup', source: 'customer', status: 'open',
+    customerName: text(b.name || c?.name, 60, 'your name', true), customerPhone: req.customer,
+    address: text(b.address, 200, 'the pickup address', true), slot: text(b.slot, 60, 'time slot'), notes: text(b.notes, 200, 'notes'),
+    history: [{ status: 'open', note: 'Booked by the customer in My account' }],
+  });
+  res.status(201).json({ jobNo: job.jobNo, slot: job.slot });
+}));
+async function saveFeedback(filter, rating, comment) {
+  const r = Number(rating);
+  if (!Number.isInteger(r) || r < 1 || r > 5) throw new InputError('Pick 1 to 5 stars');
+  const o = await Order.findOneAndUpdate({ ...filter, status: 'delivered', 'feedback.rating': { $exists: false } },
+    { $set: { feedback: { rating: r, comment: text(comment, 300, 'comment'), at: new Date() } } }, { new: true, lean: true });
+  if (!o) throw new InputError('You can rate an order once, after it is delivered');
+  return o;
+}
+app.post('/api/my/feedback', needCustomer, wrap(async (req, res) => {
+  await saveFeedback({ customerPhone: req.customer, orderNo: String(req.body?.orderNo || '') }, req.body?.rating, req.body?.comment);
+  res.json({ ok: true });
+}));
+
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 // ---------- public bill + live tracking page (the WhatsApp link) ----------
@@ -631,10 +844,17 @@ app.get('/b/:token/pdf', wrap(async (req, res) => {
   res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${o.orderNo}.pdf"`, 'Cache-Control': 'no-store' });
   writeInvoicePdf({ ...o, grossPaise: o.grossPaise ?? o.totalPaise }, await shop(), res);
 }));
+app.post('/b/:token/feedback', custLimit, wrap(async (req, res) => {
+  const o = await findByToken(String(req.params.token));
+  if (!o) return res.status(404).send('Bill not found');
+  try { await saveFeedback({ _id: o._id }, req.body?.rating, req.body?.comment); } catch (e) { if (!(e instanceof InputError)) throw e; }
+  res.redirect(303, `/b/${o.token}#rate`);
+}));
 app.get('/b/:token', wrap(async (req, res) => {
   const s = await shop();
   const o = await findByToken(String(req.params.token));
   res.set('Cache-Control', 'no-store');
+  res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
   if (!o) return res.status(404).type('html').send(page(s, 'Bill not found', '<p class="muted">This bill link is not valid.</p>'));
   const e = escapeHtml;
   const delivery = await Job.findOne({ order: o._id, type: 'delivery', status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean();
@@ -656,16 +876,24 @@ app.get('/b/:token', wrap(async (req, res) => {
     <div class="line"><span>CGST ${o.gstRate / 2}% + SGST ${o.gstRate / 2}%</span><span>${rupees(o.gstPaise)}</span></div>` : '';
   const disc = o.discountPaise > 0 ? `<div class="line"><span>Discount</span><span>− ${rupees(o.discountPaise)}</span></div>` : '';
   const live = o.status !== 'delivered' && o.status !== 'cancelled';
+  const stars = (n) => '★'.repeat(n) + '☆'.repeat(5 - n);
+  const rate = o.status !== 'delivered' ? ''
+    : o.feedback?.rating ? `<div class="rated" id="rate"><b>${stars(o.feedback.rating)}</b><span>Thanks for rating us!</span>${o.feedback.comment ? `<q>${e(o.feedback.comment)}</q>` : ''}</div>`
+      : `<form class="rate" id="rate" method="post" action="/b/${e(o.token)}/feedback"><b>How did we do?</b>
+        <div class="stars">${[5, 4, 3, 2, 1].map((n) => `<input type="radio" name="rating" id="r${n}" value="${n}" required><label for="r${n}" title="${n} star${n > 1 ? 's' : ''}">★</label>`).join('')}</div>
+        <textarea name="comment" maxlength="300" placeholder="Anything we can do better? (optional)"></textarea><button class="btn">Send rating</button></form>`;
+  const notes = o.notes ? `<p class="mono small notes">Garment notes: ${e(o.notes)}</p>` : '';
   res.type('html').send(page(s, `Bill ${o.orderNo}`, `
     <div class="head"><div><div class="mono small">${o.gstPaise > 0 ? 'TAX INVOICE' : 'BILL'}</div><div class="no">${e(o.orderNo)}</div></div><span class="pill ${o.status}">${label}</span></div>
     <p class="mono small">${e(o.customerName)} · ${formatDate(o.createdAt)}<br>Ready by ${formatDate(o.dueDate)}</p>
-    ${track}
-    <table>${rows}</table>
+    ${track}${rate}
+    <table>${rows}</table>${notes}
     ${disc}${gst}
     <div class="tot"><span>Total</span><b>${rupees(o.totalPaise)}</b></div>
     <div class="line"><span>Paid</span><span>${rupees(o.paidPaise)}</span></div>
     <div class="line bal"><span>Balance</span><span>${rupees(o.balancePaise)}</span></div>
     ${pay}<a class="btn ghost" href="/b/${e(o.token)}/pdf">Download PDF bill</a>
+    <a class="btn ghost" href="/my?ref=${e(o.orderNo)}">All my orders &amp; book a pickup</a>
     <p class="mono small foot">${e(s.shopName)}${s.address ? ' · ' + e(s.address) : ''}${s.phone ? ' · ' + e(s.phone) : ''}${o.gstin ? '<br>GSTIN ' + e(o.gstin) : ''}<br>${e(s.billFooter || '')}${live ? '<br>This page updates by itself.' : ''}</p>`, live));
 }));
 
