@@ -83,6 +83,7 @@ function shell() {
   const on = !!state.user;
   $('#top').classList.toggle('hidden', !on);
   $('#nav').classList.toggle('hidden', !on);
+  document.body.classList.toggle('shell', on);
   if (!on) return;
   $('#role').textContent = state.user.name;
   const here = location.hash.split('/')[1] || 'new';
@@ -91,7 +92,13 @@ function shell() {
     : [['new', 'New bill'], ['orders', 'Orders'], ['tasks', 'Tasks'], ['facility', 'Facility'], ['more', 'More']];
   const group = { order: 'orders', dues: 'more', reports: 'more', analytics: 'more', customers: 'more', customer: 'more', setup: 'more', prices: 'more', staff: 'more', settings: 'more', facility: isOwner() ? 'more' : 'facility' };
   const cur = group[here] || here;
-  $('#nav').innerHTML = links.map(([k, t]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''}">${t}</a>`).join('');
+  // Wide screens get the full menu as a sidebar; phones keep the five-tab bar.
+  const wide = isOwner()
+    ? [['facility', 'Facility'], ['customers', 'Customers'], ['analytics', 'Analytics'], ['dues', 'Dues'], ['reports', 'Reports'], ['prices', 'Prices'], ['staff', 'Staff'], ['settings', 'Settings'], ['setup', 'Connect apps']]
+    : [['dues', 'Dues']];
+  const curWide = here === 'customer' ? 'customers' : here;
+  $('#nav').innerHTML = links.map(([k, t]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''} ${k === 'more' ? 'm' : ''}">${t}</a>`).join('')
+    + wide.map(([k, t]) => `<a href="#/${k}" class="x ${curWide === k ? 'on' : ''}">${t}</a>`).join('');
 }
 $('#logout').onclick = () => act(async () => {
   await api('/api/logout', { method: 'POST' });
@@ -656,6 +663,7 @@ async function reports() {
     <div class="card">
       <div class="row"><div><label for="ef">From</label><input id="ef" type="date" value="${from}" max="${ymd()}"></div><div><label for="et">To</label><input id="et" type="date" value="${date}" max="${ymd()}"></div></div>
       <div class="row" style="margin-top:12px"><a class="btn" id="xs" href="#">Sales CSV</a><a class="btn" id="xp" href="#">Payments CSV</a></div>
+      <a class="btn ghost block" href="/api/export/backup.json" style="margin-top:10px">Download full backup (JSON)</a>
     </div>`;
   $('#rdate').onchange = (e) => { state.reportDate = e.target.value; reports(); };
   const link = () => {
@@ -1047,6 +1055,20 @@ async function drawIntegrations(s) {
 }
 
 // ---------- more ----------
+// ---------- install as an app ----------
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function installCard() {
+  if (installed()) return '';
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  return `<div class="card install" style="margin-bottom:12px"><b>Install Washbae as an app</b>
+    <p class="mono muted" style="font-size:12px;margin:6px 0 10px">Opens full screen from the home screen or desktop, like a store app.</p>
+    ${installEvt ? '<button class="btn primary block" id="installBtn">Install app</button>'
+      : `<p class="mono" style="font-size:12px;margin:0">${ios ? 'iPhone: tap Share, then “Add to Home Screen”.' : 'Android or laptop: open the browser menu (⋮) and choose “Install app”.'}</p>`}</div>`;
+}
+
 function more() {
   const items = isOwner()
     ? [['setup', 'Connect WhatsApp & payments', 'Automatic messages, login codes, online payments'], ['facility', 'Facility board', 'Orders by station: washing, ironing, packing'], ['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'],
@@ -1058,10 +1080,12 @@ function more() {
   view.innerHTML = `
     <h1>more <b class="p">tools</b></h1>
     <p class="kicker">Logged in as ${esc(state.user.name)}</p>
+    ${installCard()}
     <div class="list">${items.map(([k, t, d]) => `<a class="o" href="#/${k}"><div class="l1"><b>${t}</b><span>→</span></div><div class="l2"><span>${d}</span></div></a>`).join('')}
       <a class="o" href="/my" target="_blank" rel="noopener"><div class="l1"><b>Customer account page</b><span>↗</span></div><div class="l2"><span>Customers track orders, pay, rate and book</span></div></a>
       <a class="o" href="/book" target="_blank" rel="noopener"><div class="l1"><b>Customer booking page</b><span>↗</span></div><div class="l2"><span>What customers see when they book a pickup</span></div></a>
     </div>`;
+  $('#installBtn') && ($('#installBtn').onclick = async () => { installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; more(); });
 }
 
 // ---------- start ----------

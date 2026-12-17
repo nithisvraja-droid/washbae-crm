@@ -646,6 +646,23 @@ app.get('/api/reports/day', needLogin, needOwner, wrap(async (req, res) => {
   res.json({ date: ymd, ...(await dayReport(start, end)) });
 }));
 
+// Full backup the owner can download and keep (no PIN keys, secrets or integration keys).
+app.get('/api/export/backup.json', needLogin, needOwner, wrap(async (req, res) => {
+  res.set('Content-Type', 'application/json; charset=utf-8');
+  res.set('Content-Disposition', `attachment; filename="washbae-backup-${istYmd()}.json"`);
+  res.write(`{"exportedAt":${JSON.stringify(new Date())},"settings":${JSON.stringify(await Settings.findById('shop').lean())},`);
+  res.write(`"users":${JSON.stringify(await User.find().select('-pinKey').lean())},"prices":${JSON.stringify(await Price.find().lean())},`);
+  for (const [name, M] of [['customers', Customer], ['jobs', Job], ['orders', Order]]) {
+    res.write(`"${name}":[`);
+    let first = true;
+    for await (const d of M.find().sort({ createdAt: 1 }).lean().cursor()) {
+      res.write((first ? '' : ',') + JSON.stringify(d));
+      first = false;
+    }
+    res.write(name === 'orders' ? ']' : '],');
+  }
+  res.end('}');
+}));
 app.get('/api/export/:type', needLogin, needOwner, wrap(async (req, res) => {
   const from = istDateRange(String(req.query.from || istYmd())).start;
   const to = istDateRange(String(req.query.to || istYmd())).end;

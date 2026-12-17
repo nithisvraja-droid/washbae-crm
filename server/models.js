@@ -114,6 +114,8 @@ orderSchema.index({ createdAt: -1 });
 orderSchema.index({ status: 1, dueDate: 1 });
 orderSchema.index({ customerPhone: 1, createdAt: -1 });
 orderSchema.index({ 'payments.at': 1 });
+orderSchema.index({ balancePaise: 1, status: 1 }); // dues
+orderSchema.index({ 'feedback.at': 1 }, { sparse: true }); // ratings in analytics
 
 // Pickup and delivery jobs: booked by the shop or by the customer, done by staff.
 const jobSchema = new Schema(
@@ -137,6 +139,7 @@ const jobSchema = new Schema(
 );
 jobSchema.index({ status: 1, createdAt: -1 });
 jobSchema.index({ 'assignedTo.id': 1, status: 1 });
+jobSchema.index({ customerPhone: 1, status: 1 }); // customer portal bookings
 
 // Customer accounts for the portal. Orders still carry the name and phone, so old orders work without one.
 const customerSchema = new Schema(

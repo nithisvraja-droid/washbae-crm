@@ -184,3 +184,29 @@ input:focus, select:focus { border-color: var(--pink); box-shadow: 0 0 0 3px var
 .steps { margin: 10px 0 14px; padding-left: 20px; font-size: 14px; line-height: 1.55; }
 .steps li { margin-bottom: 6px; }
 .steps a { color: var(--pink-ink, #c4007f); }
+
+/* ---------- desktop / laptop layout (owner dashboard on a big screen) ---------- */
+.nav a.x { display: none; }
+@media (min-width: 1100px) {
+  body.shell .nav { top: 61px; bottom: 0; right: auto; width: 232px; flex-direction: column; justify-content: flex-start; gap: 4px; padding: 22px 14px; overflow-y: auto; }
+  body.shell .nav a { flex: none; max-width: none; text-align: left; font-size: 14px; padding: 12px 16px; }
+  body.shell .nav a.x { display: block; }
+  body.shell .nav a.m { display: none; }
+  body.shell main { max-width: none; margin: 0 0 0 232px; padding: 32px 48px 80px; }
+  body.shell main > * { max-width: 1280px; }
+  body.shell .sum { left: 232px; bottom: 16px; }
+  body.shell .sum .in { max-width: 900px; }
+  body.shell h1 { font-size: 52px; }
+  body.shell .tiles { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+  body.shell .list { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); }
+  body.shell .items { grid-template-columns: repeat(3, 1fr); }
+  body.shell .bars { height: 240px; }
+  body.shell .card { padding: 20px 22px; }
+  body.shell .hero .v { font-size: 52px; }
+  body.shell .stages button { font-size: 13px; padding: 14px 4px; }
+}
+@media (min-width: 1500px) {
+  body.shell .items { grid-template-columns: repeat(4, 1fr); }
+}
+/* install card */
+.install { border-style: dashed; }
