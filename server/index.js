@@ -1146,8 +1146,8 @@ app.get('/b/:token', wrap(async (req, res) => {
 
 function page(s, title, body, refresh = false) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=5"></head>
-<body><main class="bill"><div class="brand"><span>${escapeHtml(s.shopName.toLowerCase())}</span><i>bill</i></div>${body}</main></body></html>`;
+${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=6"></head>
+<body><main class="bill"><div class="brand"><span>${escapeHtml(s.shopName)}</span><i>Bill &amp; tracking</i></div>${body}</main></body></html>`;
 }
 
 // Code and pages are re-checked on every load (cheap 304s), so phones always get the newest version; fonts and icons are cached.

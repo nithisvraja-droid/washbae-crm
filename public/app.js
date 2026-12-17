@@ -78,6 +78,24 @@ function totals(gross, discount) {
   return { total: net + gst, gst };
 }
 
+const SVG = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  dashboard: SVG('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
+  new: SVG('<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M12 8v6M9 11h6"/>'),
+  orders: SVG('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>'),
+  tasks: SVG('<path d="M3 6h11v10H3z"/><path d="M14 9h4l3 3v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>'),
+  facility: SVG('<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>'),
+  customers: SVG('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 14.8c1.6.8 2.6 2.4 3 5.2"/>'),
+  analytics: SVG('<path d="M4 20V11M10 20V4M16 20v-7M2 20h20"/>'),
+  dues: SVG('<path d="M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 7l12-4v4"/><circle cx="16.5" cy="13.5" r="1.2"/>'),
+  reports: SVG('<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>'),
+  prices: SVG('<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.5"/>'),
+  staff: SVG('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2.2"/><path d="M5.8 16c.6-1.6 1.8-2.4 3.2-2.4s2.6.8 3.2 2.4M14 10h4M14 14h3"/>'),
+  settings: SVG('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'),
+  setup: SVG('<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v5"/>'),
+  more: SVG('<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>'),
+};
+
 // ---------- shell ----------
 function shell() {
   const on = !!state.user;
@@ -86,19 +104,24 @@ function shell() {
   document.body.classList.toggle('shell', on);
   if (!on) return;
   $('#role').textContent = state.user.name;
+  $('#role').dataset.initials = state.user.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
   const here = location.hash.split('/')[1] || 'new';
-  const links = isOwner()
-    ? [['dashboard', 'Today'], ['new', 'New bill'], ['orders', 'Orders'], ['tasks', 'Tasks'], ['more', 'More']]
-    : [['new', 'New bill'], ['orders', 'Orders'], ['tasks', 'Tasks'], ['facility', 'Facility'], ['more', 'More']];
-  const group = { order: 'orders', dues: 'more', reports: 'more', analytics: 'more', customers: 'more', customer: 'more', setup: 'more', prices: 'more', staff: 'more', settings: 'more', facility: isOwner() ? 'more' : 'facility' };
-  const cur = group[here] || here;
-  // Wide screens get the full menu as a sidebar; phones keep the five-tab bar.
-  const wide = isOwner()
-    ? [['facility', 'Facility'], ['customers', 'Customers'], ['analytics', 'Analytics'], ['dues', 'Dues'], ['reports', 'Reports'], ['prices', 'Prices'], ['staff', 'Staff'], ['settings', 'Settings'], ['setup', 'Connect apps']]
-    : [['dues', 'Dues']];
-  const curWide = here === 'customer' ? 'customers' : here;
-  $('#nav').innerHTML = links.map(([k, t]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''} ${k === 'more' ? 'm' : ''}">${t}</a>`).join('')
-    + wide.map(([k, t]) => `<a href="#/${k}" class="x ${curWide === k ? 'on' : ''}">${t}</a>`).join('');
+  const alias = { order: 'orders', customer: 'customers' };
+  const cur = alias[here] || here;
+  // [key, label, where]: 'both' = phone tab bar + sidebar, 'x' = sidebar only, 'm' = phone only; strings starting with '#' are sidebar section titles
+  const menu = isOwner()
+    ? ['#Operations', ['dashboard', 'Today', 'both'], ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'x'],
+      '#Customers & money', ['customers', 'Customers', 'x'], ['dues', 'Dues', 'x'], '#Insights', ['analytics', 'Analytics', 'x'], ['reports', 'Reports', 'x'],
+      '#Admin', ['prices', 'Prices', 'x'], ['staff', 'Staff', 'x'], ['settings', 'Settings', 'x'], ['setup', 'Connect apps', 'x'], ['more', 'More', 'm']]
+    : ['#Operations', ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'both'], ['dues', 'Dues', 'x'], ['more', 'More', 'm']];
+  const phoneKeys = menu.filter((m) => Array.isArray(m) && m[2] !== 'x').map((m) => m[0]);
+  const phoneCur = phoneKeys.includes(cur) ? cur : 'more';
+  $('#nav').innerHTML = menu.map((m) => {
+    if (typeof m === 'string') return `<div class="sect">${m.slice(1)}</div>`;
+    const [k, t, where] = m;
+    const on = where === 'x' ? cur === k : where === 'm' ? phoneCur === k : (cur === k);
+    return `<a href="#/${k}" class="${on ? 'on' : ''} ${where === 'x' ? 'x' : where === 'm' ? 'm' : ''}">${ICON[k] || ''}<span>${t}</span></a>`;
+  }).join('');
 }
 $('#logout').onclick = () => act(async () => {
   await api('/api/logout', { method: 'POST' });
@@ -123,7 +146,7 @@ window.addEventListener('hashchange', route);
 function login() {
   view.innerHTML = `
     <div class="login">
-      <h1>welcome to <b class="p">${esc((state.shop.shopName || 'washbae').toLowerCase())}</b></h1>
+      <h1>Welcome to <b class="p">${esc(state.shop.shopName || 'Washbae')}</b></h1>
       <p class="kicker">Enter your PIN</p>
       <form class="card" id="f">
         <div class="field"><label for="pin">PIN</label><input id="pin" class="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="20" required></div>
@@ -597,7 +620,7 @@ async function dashboard() {
   const stageCols = [['received', 'Received'], ['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['ironing', 'Ironing'], ['packing', 'Packing']];
   const maxStage = Math.max(1, ...Object.values(d.stages || {}));
   view.innerHTML = `
-    <h1>today at <b class="p">${esc((state.shop.shopName || 'washbae').toLowerCase())}</b></h1>
+    <h1>Today at <b class="p">${esc(state.shop.shopName || 'Washbae')}</b></h1>
     <p class="kicker">${fmtDate(Date.now())} · <a href="#/reports">daily report</a> · <a href="#/analytics">week &amp; month</a></p>
     <div class="card dark hero">
       <div class="k">Billed today</div>
@@ -780,7 +803,7 @@ async function customers() {
 async function customer(phone) {
   const c = await api(`/api/customers/${encodeURIComponent(phone)}`);
   view.innerHTML = `
-    <h1>${esc((c.name || 'customer').toLowerCase())}</h1>
+    <h1>${esc(c.name || 'Customer')}</h1>
     <p class="kicker"><a href="tel:+91${esc(c.phone)}">${esc(c.phone)}</a>${c.since ? ` · customer since ${fmtDate(c.since)}` : ''}${c.portal ? ' · uses the customer app' : ''}</p>
     <div class="tiles">
       <div class="tile"><div class="k">Orders</div><div class="v">${c.orders.length}</div></div>

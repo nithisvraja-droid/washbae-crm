@@ -94,10 +94,10 @@ async function account() {
   try { d = await api('/api/my'); } catch (x) { if (x.status === 401) return login(); throw x; }
   $('#out').classList.remove('hidden');
   const p = d.profile;
-  if (d.shop.shopName) $('#brand').innerHTML = `${esc(d.shop.shopName.toLowerCase())} <b>account</b>`;
+  if (d.shop.shopName) $('#brand').innerHTML = `${esc(d.shop.shopName)} <b>Account</b>`;
   const active = d.orders.filter((o) => ['received', 'ready'].includes(o.status));
   view.innerHTML = `
-    <h1>hi <b class="p">${esc((p.name || 'there').split(' ')[0].toLowerCase())}</b></h1>
+    <h1>hi <b class="p">${esc((p.name || 'there').split(' ')[0])}</b></h1>
     <p class="kicker">${esc(p.phone)} · ${d.orders.length} order${d.orders.length === 1 ? '' : 's'}</p>
     <div class="card dark hero">
       <div class="k">To pay</div><div class="v"><b>${rupees(d.duePaise)}</b></div>
