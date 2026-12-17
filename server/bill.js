@@ -1,0 +1,104 @@
+// Pure bill logic: no database, so it is unit-tested in tests/bill.test.js.
+
+const IST_OFFSET_MS = 330 * 60 * 1000; // India is UTC+5:30
+
+export class InputError extends Error {}
+
+/** Accepts 98429 27474, +91 9842927474, 09842927474 -> "9842927474". */
+export function normalizePhone(raw) {
+  let d = String(raw ?? '').replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  if (!/^[6-9]\d{9}$/.test(d)) throw new InputError('Enter a valid 10-digit mobile number');
+  return d;
+}
+
+/** Prices the requested lines from the server's price list; client prices are never trusted. */
+export function priceItems(requested, priceList) {
+  if (!Array.isArray(requested) || requested.length === 0) throw new InputError('Add at least one item');
+  const byCode = new Map(priceList.map((p) => [p.code, p]));
+  const merged = new Map();
+  for (const r of requested) {
+    const p = byCode.get(r?.code);
+    if (!p) throw new InputError('Unknown item in bill');
+    const qty = Number(r.qty);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 500) throw new InputError(`Quantity for ${p.name} must be 1 to 500`);
+    merged.set(p.code, (merged.get(p.code) || 0) + qty);
+  }
+  let totalPaise = 0;
+  let days = 0;
+  const items = [...merged].map(([code, qty]) => {
+    const p = byCode.get(code);
+    const linePaise = p.pricePaise * qty;
+    totalPaise += linePaise;
+    days = Math.max(days, p.days);
+    return { code, name: `${p.name} – ${p.group}`, unitPaise: p.pricePaise, qty, linePaise };
+  });
+  return { items, totalPaise, days };
+}
+
+/** Due date = today + days (India time); a Sunday moves to Monday. Returns midnight IST as a Date. */
+export function dueDate(from, days) {
+  const ist = new Date(from.getTime() + IST_OFFSET_MS);
+  ist.setUTCDate(ist.getUTCDate() + days);
+  if (ist.getUTCDay() === 0) ist.setUTCDate(ist.getUTCDate() + 1);
+  return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - IST_OFFSET_MS);
+}
+
+/** Start and end of "today" in India time, as UTC Dates for querying. */
+export function istDayRange(now = new Date()) {
+  const ist = new Date(now.getTime() + IST_OFFSET_MS);
+  const start = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - IST_OFFSET_MS;
+  return { start: new Date(start), end: new Date(start + 24 * 3600 * 1000) };
+}
+
+export function rupees(paise) {
+  return '₹' + (paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+}
+
+export function formatDate(d) {
+  return new Date(d).toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short',
+  });
+}
+
+export function billMessage(order, link) {
+  const pieces = order.items.reduce((n, i) => n + i.qty, 0);
+  return [
+    `Hi ${order.customerName}, thanks for choosing Washbae!`,
+    `Order ${order.orderNo}: ${pieces} item${pieces === 1 ? '' : 's'}`,
+    `Total: ${rupees(order.totalPaise)}`,
+    `Ready by: ${formatDate(order.dueDate)}`,
+    `Bill: ${link}`,
+  ].join('\n');
+}
+
+export function readyMessage(order, link) {
+  const lines = [`Hi ${order.customerName}, your Washbae order ${order.orderNo} is ready for pickup!`];
+  if (order.balancePaise > 0) lines.push(`Balance to pay: ${rupees(order.balancePaise)}`);
+  lines.push(`Bill: ${link}`);
+  return lines.join('\n');
+}
+
+/** "120", "120.50" -> paise. Rejects zero, negatives, and more than 2 decimals. */
+export function parseRupees(input) {
+  const s = String(input ?? '').trim();
+  if (!/^\d{1,7}(\.\d{1,2})?$/.test(s)) throw new InputError('Enter a valid amount');
+  const paise = Math.round(Number(s) * 100);
+  if (paise < 1) throw new InputError('Amount must be more than zero');
+  return paise;
+}
+
+/** UPI deep link that opens GPay/PhonePe/Paytm with the amount filled in. */
+export function upiLink(upiId, payeeName, amountPaise, note) {
+  const q = new URLSearchParams({ pa: upiId, pn: payeeName, am: (amountPaise / 100).toFixed(2), cu: 'INR', tn: note });
+  return `upi://pay?${q.toString()}`;
+}
+
+export function whatsappLink(phone10, text) {
+  return `https://wa.me/91${phone10}?text=${encodeURIComponent(text)}`;
+}
+
+export function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}

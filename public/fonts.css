@@ -1,0 +1,21 @@
+@font-face { font-family: 'Archivo'; font-weight: 400; font-style: normal; font-display: swap; src: url(/fonts/archivo-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Archivo'; font-weight: 600; font-style: normal; font-display: swap; src: url(/fonts/archivo-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Archivo'; font-weight: 800; font-style: normal; font-display: swap; src: url(/fonts/archivo-latin-800-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Archivo'; font-weight: 800; font-style: italic; font-display: swap; src: url(/fonts/archivo-latin-800-italic.woff2) format('woff2'); }
+@font-face { font-family: 'Space Mono'; font-weight: 400; font-style: normal; font-display: swap; src: url(/fonts/space-mono-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Space Mono'; font-weight: 700; font-style: normal; font-display: swap; src: url(/fonts/space-mono-latin-700-normal.woff2) format('woff2'); }
+
+:root {
+  --ink: #0b0b0c;
+  --paper: #ffffff;
+  --pink: #ff2db4;
+  --pink-ink: #c5007f;
+  --pink-soft: #ffe3f4;
+  --line: #e7e7ea;
+  --muted: #6b6b73;
+  --ok: #0f9d58;
+  --warn: #d9480f;
+  --grid: rgba(11, 11, 12, 0.05);
+  --sans: 'Archivo', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: 'Space Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+}

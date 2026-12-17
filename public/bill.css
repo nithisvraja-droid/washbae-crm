@@ -1,0 +1,29 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0; font-family: var(--sans); color: var(--ink); background: var(--paper);
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+.bill { max-width: 440px; margin: 0 auto; padding: 28px 20px 40px; }
+.brand { font-size: 30px; letter-spacing: -0.02em; margin-bottom: 22px; }
+.brand span { font-weight: 400; }
+.brand i { font-weight: 800; font-style: italic; color: var(--pink); margin-left: 6px; }
+.head { display: flex; justify-content: space-between; align-items: center; background: var(--ink); color: #fff; border-radius: 16px; padding: 16px 18px; }
+.no { font-family: var(--mono); font-weight: 700; font-size: 22px; }
+.mono { font-family: var(--mono); }
+.small { font-size: 12px; letter-spacing: 0.04em; }
+.muted { color: var(--muted); }
+.pill { font-family: var(--mono); font-size: 11px; text-transform: uppercase; padding: 5px 10px; border-radius: 99px; background: #fff; color: var(--ink); }
+.pill.ready { background: var(--pink); color: #fff; }
+.pill.delivered { background: #d9f5e5; color: var(--ok); }
+p.mono { color: var(--muted); margin: 14px 2px; line-height: 1.6; }
+table { width: 100%; border-collapse: collapse; background: #fff; border: 1.5px solid var(--ink); border-radius: 14px; overflow: hidden; }
+td { padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+td small { font-family: var(--mono); color: var(--muted); font-size: 12px; }
+.r { text-align: right; font-family: var(--mono); white-space: nowrap; }
+.tot, .line { display: flex; justify-content: space-between; padding: 8px 4px; font-family: var(--mono); }
+.tot { font-size: 20px; padding-top: 16px; }
+.bal { color: var(--pink-ink); font-weight: 700; }
+.btn { display: block; text-align: center; margin-top: 18px; background: var(--pink); color: #fff; font-weight: 800; text-decoration: none; padding: 15px; border-radius: 14px; border: 1.5px solid var(--ink); box-shadow: 3px 3px 0 var(--ink); }
+.foot { margin-top: 28px; text-align: center; }

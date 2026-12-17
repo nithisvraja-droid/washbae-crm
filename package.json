@@ -1,0 +1,22 @@
+{
+  "name": "washbae-quick-bill",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Washbae Quick Bill: create a laundry bill, save it, and send it on WhatsApp",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "compression": "^1.7.5",
+    "cookie-parser": "^1.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.4.1",
+    "mongoose": "^8.9.0"
+  }
+}

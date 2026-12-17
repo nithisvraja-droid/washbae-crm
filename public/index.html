@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0b0c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Washbae">
+  <title>Washbae</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="preload" href="/fonts/archivo-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/space-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="top hidden" id="top">
+    <a class="brand" href="#/new">washbae <b>crm</b></a>
+    <div class="who"><span class="chip" id="role"></span><button class="link" id="logout">Log out</button></div>
+  </header>
+  <main id="view"><p class="empty">Loading…</p></main>
+  <nav class="nav hidden" id="nav"></nav>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
