@@ -52,3 +52,5 @@ td small { font-family: var(--mono); color: var(--muted); font-size: 12px; }
 .stars input:focus-visible + label { outline: 2px solid var(--pink); border-radius: 4px; }
 .rate textarea { width: 100%; margin-top: 10px; min-height: 64px; padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 10px; font: inherit; }
 .rate .btn { width: 100%; margin-top: 10px; font: inherit; font-weight: 800; cursor: pointer; }
+.okmsg { background: #d9f5e5; color: var(--ok); border-radius: 12px; padding: 12px 14px; font-family: var(--mono); font-size: 13px; margin-top: 18px; }
+.center { text-align: center; margin: 6px 0 0 !important; }

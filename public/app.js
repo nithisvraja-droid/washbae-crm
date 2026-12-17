@@ -566,12 +566,18 @@ async function dues() {
   view.innerHTML = `
     <h1>pending <b class="p">dues</b></h1>
     <p class="kicker">${rows.length} customer${rows.length === 1 ? '' : 's'} owe ${rupees(total)}</p>
+    ${isOwner() && state.shop.integrations?.whatsapp && rows.length ? '<button class="btn black block" id="remindAll" style="margin-bottom:12px">Send automatic reminders to everyone</button>' : ''}
     <div class="list">${rows.map((r) => `
       <div class="o">
         <div class="l1"><span><b>${esc(r.name)}</b> · <a class="mono" href="tel:+91${esc(r.phone)}">${esc(r.phone)}</a></span><span class="bal mono">${rupees(r.duePaise)}</span></div>
         <div class="l2"><span>${r.orders.map((o) => `<a href="#/order/${o.id}">${esc(o.no)}</a>`).join(', ')}</span><span>since ${fmtDate(r.since)}</span></div>
         <a class="btn wa block" style="margin-top:10px" href="${esc(r.waReminder)}" target="_blank" rel="noopener">Send reminder on WhatsApp</a>
       </div>`).join('') || '<p class="empty">No pending dues.</p>'}</div>`;
+  $('#remindAll') && ($('#remindAll').onclick = () => act(async () => {
+    if (!confirm(`Send a WhatsApp payment reminder to ${rows.length} customer${rows.length === 1 ? '' : 's'}? Anyone reminded in the last 20 hours is skipped.`)) return;
+    const r = await api('/api/dues/remind', { method: 'POST' });
+    toast(`Sent ${r.sent}${r.failed ? ` · ${r.failed} failed` : ''}${r.skipped ? ` · ${r.skipped} skipped` : ''}`);
+  }));
 }
 
 // ---------- owner dashboard ----------
@@ -633,7 +639,7 @@ async function reports() {
       <div class="tile"><div class="k">Discounts</div><div class="v">${rupees(r.discountPaise)}</div></div>
       <div class="tile"><div class="k">GST</div><div class="v">${rupees(r.gstPaise)}</div></div>
       <div class="tile"><div class="k">Cash in</div><div class="v">${rupees(r.collected.cash)}</div></div>
-      <div class="tile"><div class="k">UPI / card</div><div class="v">${rupees(r.collected.upi + r.collected.card)}</div></div>
+      <div class="tile"><div class="k">UPI / card / online</div><div class="v">${rupees(r.collected.upi + r.collected.card + (r.collected.online || 0))}</div></div>
     </div>
     ${r.cancelled ? `<p class="mono muted" style="font-size:12px">${r.cancelled} bill${r.cancelled === 1 ? '' : 's'} cancelled that day.</p>` : ''}
     <h2>By staff</h2>
@@ -884,6 +890,8 @@ async function settings() {
       <div class="field"><label for="sfoot">Bill footer</label><input id="sfoot" type="text" maxlength="200" value="${esc(s.billFooter)}"></div>
       <button class="btn primary block">Save settings</button>
     </form>
+    <h2>Automation &amp; payments</h2>
+    <div class="card" id="integ"><p class="mono muted" style="margin:0;font-size:13px">Checking…</p></div>
     <h2>Customer links</h2>
     <div class="card">
       <p class="mono" style="margin:0 0 10px;font-size:13px;word-break:break-all">${esc(bookUrl)}</p>
@@ -891,6 +899,7 @@ async function settings() {
       <div class="row"><button class="btn" id="copyBook">Copy link</button><a class="btn wa" href="https://wa.me/?text=${encodeURIComponent(`Book a free laundry pickup from ${s.shopName}: ${bookUrl}`)}" target="_blank" rel="noopener">Share on WhatsApp</a></div>
     </div>`;
   $('#copyBook').onclick = () => act(async () => { await navigator.clipboard.writeText(bookUrl); toast('Link copied'); });
+  drawIntegrations(s);
   $('#f').onsubmit = (e) => {
     e.preventDefault();
     act(async () => {
@@ -902,6 +911,28 @@ async function settings() {
       toast('Settings saved');
     });
   };
+}
+
+const KIND = { order_received: 'Bill', processing: 'In process', order_ready: 'Ready', out_for_delivery: 'Out for delivery', payment_receipt: 'Receipt',
+  payment_reminder: 'Reminder', feedback_request: 'Rating request', pickup_confirmed: 'Pickup booked' };
+async function drawIntegrations(s) {
+  const n = await api('/api/notices').catch(() => null);
+  const box = $('#integ');
+  if (!n || !box) return;
+  const i = n.integrations;
+  const row = (on, name, off) => `<div class="kv"><span>${name}</span><b style="color:${on ? 'var(--ok)' : 'var(--muted)'}">${on ? 'ON' : off}</b></div>`;
+  box.innerHTML = `
+    ${row(i.whatsapp, 'Automatic WhatsApp messages', 'Not set up')}
+    ${row(n.otp, `Customer login codes${n.otp ? (i.whatsapp ? ' (WhatsApp)' : ' (SMS)') : ''}`, 'Not set up')}
+    ${row(i.payments, 'Online payments (Razorpay)', 'Not set up')}
+    ${i.payments && !i.webhook ? '<p class="mono" style="font-size:12px;color:var(--warn);margin:6px 0 0">Add the Razorpay webhook secret so payments are recorded even if the customer closes the page.</p>' : ''}
+    ${i.whatsapp ? `<label class="mini" style="margin:12px 0 4px"><input type="checkbox" id="autoWa" ${s.autoWhatsApp !== false ? 'checked' : ''}> Send messages automatically</label>` : ''}
+    <p class="mono muted" style="font-size:11px;margin:10px 0 0">${i.whatsapp && i.payments && n.otp ? 'All set.' : 'Add the keys in Render → Environment to switch these on. Until then, WhatsApp buttons and UPI work as before.'}</p>
+    ${n.recent.length ? `<h2 style="margin-top:16px">Recent messages</h2>${n.recent.map((m) => `<div class="kv"><span>${fmtTime(m.at)} · ${esc(KIND[m.kind] || m.kind)} · ${esc(m.phone)}${m.ok ? '' : `<br><small style="color:var(--warn)">${esc(m.error || 'Failed')}</small>`}</span><b style="color:${m.ok ? 'var(--ok)' : 'var(--warn)'}">${m.ok ? 'Sent' : 'Failed'}</b></div>`).join('')}` : ''}`;
+  $('#autoWa') && ($('#autoWa').onchange = (e) => act(async () => {
+    state.shop = await api('/api/settings', { method: 'PATCH', body: { autoWhatsApp: e.target.checked } });
+    toast(e.target.checked ? 'Automatic messages on' : 'Automatic messages off');
+  }));
 }
 
 // ---------- more ----------

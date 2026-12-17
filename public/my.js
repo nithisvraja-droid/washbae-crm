@@ -26,28 +26,48 @@ function toast(msg) {
   setTimeout(() => t.remove(), 2600);
 }
 
-function login(err = '') {
+let shopInfo = null;
+async function login(err = '') {
   $('#out').classList.add('hidden');
+  shopInfo = shopInfo || await api('/api/public/shop').catch(() => ({}));
   const ref = new URLSearchParams(location.search).get('ref') || '';
+  const otp = !!shopInfo.otp;
   view.innerHTML = `
     <h1>my <b class="p">orders</b></h1>
     <p class="kicker">Track orders, pay dues and book pickups</p>
     <form class="card" id="f">
       <div class="field"><label for="phone">Your mobile number</label><input id="phone" type="tel" inputmode="numeric" maxlength="14" autocomplete="tel" required placeholder="98429 27474"></div>
-      <div class="field"><label for="ref">Any bill or booking number</label><input id="ref" type="text" maxlength="12" required placeholder="WB-0012 or J-0004" value="${esc(ref)}" style="text-transform:uppercase"></div>
+      ${otp ? `<div class="field hidden" id="codeRow"><label for="code">6-digit code</label><input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••"></div>`
+        : `<div class="field"><label for="ref">Any bill or booking number</label><input id="ref" type="text" maxlength="12" required placeholder="WB-0012 or J-0004" value="${esc(ref)}" style="text-transform:uppercase"></div>`}
       <p class="err" id="err" role="alert">${esc(err)}</p>
-      <button class="btn primary block">Open my account</button>
+      <button class="btn primary block" id="go">${otp ? 'Send me a code' : 'Open my account'}</button>
+      ${otp ? '<button type="button" class="link hidden" id="resend" style="margin-top:8px">Send a new code</button>' : ''}
     </form>
-    <p class="mono muted" style="font-size:12px;line-height:1.6">Your bill number is on the WhatsApp bill we sent you. New here? <a href="/book">Book your first pickup</a>.</p>
+    <p class="mono muted" style="font-size:12px;line-height:1.6">${otp ? 'New customers can sign up the same way.' : 'Your bill number is on the WhatsApp bill we sent you.'} Or <a href="/book">book a pickup</a> without logging in.</p>
     <div id="prices"></div>`;
-  ($('#ref').value ? $('#phone') : $('#phone')).focus();
+  $('#phone').focus();
+  let sent = false;
+  const ask = async () => {
+    const r = await api('/api/my/otp', { method: 'POST', body: { phone: $('#phone').value } });
+    sent = true;
+    $('#codeRow').classList.remove('hidden');
+    $('#resend').classList.remove('hidden');
+    $('#go').textContent = 'Log in';
+    $('#err').textContent = '';
+    $('#err').insertAdjacentHTML('afterbegin', `<span style="color:var(--ok)">Code sent on ${esc(r.via)}. It works for 10 minutes.</span>`);
+    $('#code').focus();
+  };
+  if (otp) $('#resend').onclick = () => ask().catch((x) => { $('#err').textContent = x.message; });
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
+    $('#go').disabled = true;
     try {
-      await api('/api/my/login', { method: 'POST', body: { phone: $('#phone').value, ref: $('#ref').value } });
+      if (otp && !sent) { await ask(); return; }
+      if (otp) await api('/api/my/verify', { method: 'POST', body: { phone: $('#phone').value, code: $('#code').value } });
+      else await api('/api/my/login', { method: 'POST', body: { phone: $('#phone').value, ref: $('#ref').value } });
       history.replaceState(null, '', '/my');
       await account();
-    } catch (x) { $('#err').textContent = x.message; }
+    } catch (x) { $('#err').textContent = x.message; } finally { $('#go').disabled = false; }
   };
   drawPrices();
 }
@@ -102,7 +122,7 @@ async function account() {
     <div class="list">${d.orders.map((o) => `
       <div class="o">
         <div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${fmtDate(o.createdAt)}</span><span class="pill ${o.status}">${STATUS[o.status]}${o.status === 'ready' && o.shelf ? '' : ''}</span></div>
-        <div class="l2"><span>${o.pieces} pcs · ${rupees(o.totalPaise)}${o.balancePaise > 0 && o.status !== 'cancelled' ? ` · <b class="bal">${rupees(o.balancePaise)} due</b>` : ''}</span><a href="${esc(o.billUrl)}">Bill &amp; tracking →</a></div>
+        <div class="l2"><span>${o.pieces} pcs · ${rupees(o.totalPaise)}${o.balancePaise > 0 && o.status !== 'cancelled' ? ` · <b class="bal">${rupees(o.balancePaise)} due</b>` : ''}</span><a href="${esc(o.billUrl)}">${o.balancePaise > 0 && o.status !== 'cancelled' ? 'Pay / track →' : 'Bill &amp; tracking →'}</a></div>
         ${o.status === 'delivered' ? (o.feedback?.rating ? `<div class="mono gold" style="margin-top:8px">${'★'.repeat(o.feedback.rating)}${'☆'.repeat(5 - o.feedback.rating)}</div>`
           : `<div class="stars" data-order="${esc(o.orderNo)}" aria-label="Rate ${esc(o.orderNo)}">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}" aria-label="${n} star${n > 1 ? 's' : ''}">★</button>`).join('')}</div>`) : ''}
       </div>`).join('') || '<p class="empty">No orders yet.</p>'}</div>

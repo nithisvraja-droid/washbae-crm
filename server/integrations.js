@@ -1,0 +1,135 @@
+// Outside services. Each one stays off until its keys are set in Render's environment,
+// so the app keeps working (with one-tap WhatsApp links and UPI) when they are missing.
+//
+//   WhatsApp Cloud API (Meta):  WA_TOKEN, WA_PHONE_ID, optional WA_LANG (default en), WA_API_VERSION
+//   SMS OTP (MSG91):            MSG91_AUTH_KEY, MSG91_OTP_TEMPLATE_ID
+//   Online payments (Razorpay): RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+const env = (k) => String(process.env[k] || '').trim();
+
+export const config = () => ({
+  whatsapp: !!(env('WA_TOKEN') && env('WA_PHONE_ID')),
+  sms: !!(env('MSG91_AUTH_KEY') && env('MSG91_OTP_TEMPLATE_ID')),
+  payments: !!(env('RAZORPAY_KEY_ID') && env('RAZORPAY_KEY_SECRET')),
+  webhook: !!env('RAZORPAY_WEBHOOK_SECRET'),
+});
+export const otpEnabled = () => config().whatsapp || config().sms;
+
+// ---------- WhatsApp message templates (create these in Meta, same names, language English) ----------
+// Business-started messages must use approved templates; {{n}} are filled in below.
+export const TEMPLATES = {
+  order_received: { name: 'wb_order_received', body: 'Hi {{1}}, we have received your order {{2}}. Total: {{3}}. Ready by {{4}}. Track and pay here: {{5}}' },
+  processing: { name: 'wb_order_processing', body: 'Hi {{1}}, your order {{2}} is now in {{3}}. We will tell you when it is ready.' },
+  order_ready: { name: 'wb_order_ready', body: 'Hi {{1}}, your order {{2}} is ready. Balance to pay: {{3}}. Bill: {{4}}' },
+  out_for_delivery: { name: 'wb_out_for_delivery', body: 'Hi {{1}}, your order {{2}} is out for delivery with {{3}} and will reach you soon.' },
+  payment_receipt: { name: 'wb_payment_receipt', body: 'Hi {{1}}, we received {{2}} for order {{3}}. Receipt: {{4}}. Balance: {{5}}. Thank you!' },
+  payment_reminder: { name: 'wb_payment_reminder', body: 'Hi {{1}}, a balance of {{2}} is pending for your orders {{3}}. Pay here: {{4}}' },
+  feedback_request: { name: 'wb_feedback_request', body: 'Hi {{1}}, your order {{2}} has been delivered. Could you rate us? It takes 10 seconds: {{3}}' },
+  pickup_confirmed: { name: 'wb_pickup_confirmed', body: 'Hi {{1}}, your pickup {{2}} is booked for {{3}}. We will message you before we arrive.' },
+  otp: { name: 'wb_login_code', body: '(Authentication template with a "Copy code" button. Meta writes the text.)' },
+};
+
+/** The JSON body for one template message. Pure, so it is unit-tested. */
+export function waPayload(phone, kind, params) {
+  const t = TEMPLATES[kind];
+  if (!t) throw new Error(`Unknown message ${kind}`);
+  const text = (v) => ({ type: 'text', text: String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 900) || '-' });
+  const components = [{ type: 'body', parameters: params.map(text) }];
+  // Authentication templates also need the code on their copy-code button.
+  if (kind === 'otp') components.push({ type: 'button', sub_type: 'url', index: '0', parameters: [text(params[0])] });
+  return {
+    messaging_product: 'whatsapp', to: `91${phone}`, type: 'template',
+    template: { name: t.name, language: { code: env('WA_LANG') || 'en' }, components },
+  };
+}
+
+export async function sendWhatsApp(phone, kind, params, fetchImpl = fetch) {
+  if (!config().whatsapp) return { ok: false, skipped: true, error: 'WhatsApp is not set up' };
+  const url = `https://graph.facebook.com/${env('WA_API_VERSION') || 'v23.0'}/${env('WA_PHONE_ID')}/messages`;
+  try {
+    const r = await fetchImpl(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env('WA_TOKEN')}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(waPayload(phone, kind, params)),
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) return { ok: false, error: data?.error?.message || `WhatsApp error ${r.status}` };
+    return { ok: true, id: data?.messages?.[0]?.id };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+export async function sendSmsOtp(phone, code, fetchImpl = fetch) {
+  if (!config().sms) return { ok: false, skipped: true, error: 'SMS is not set up' };
+  const q = new URLSearchParams({ template_id: env('MSG91_OTP_TEMPLATE_ID'), mobile: `91${phone}`, otp: code });
+  try {
+    const r = await fetchImpl(`https://control.msg91.com/api/v5/otp?${q}`, {
+      method: 'POST', headers: { authkey: env('MSG91_AUTH_KEY'), 'Content-Type': 'application/json' }, body: '{}',
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await r.json().catch(() => ({}));
+    return r.ok && data.type !== 'error' ? { ok: true } : { ok: false, error: data.message || `SMS error ${r.status}` };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+/** Sends a login code by WhatsApp when set up, otherwise by SMS. */
+export async function sendOtp(phone, code, fetchImpl = fetch) {
+  if (config().whatsapp) {
+    const r = await sendWhatsApp(phone, 'otp', [code], fetchImpl);
+    if (r.ok || !config().sms) return { ...r, via: 'WhatsApp' };
+  }
+  return { ...(await sendSmsOtp(phone, code, fetchImpl)), via: 'SMS' };
+}
+
+// ---------- Razorpay payment links ----------
+const hmacHex = (key, s) => createHmac('sha256', key).update(s).digest('hex');
+const sameHex = (a, b) => {
+  const x = Buffer.from(String(a || ''), 'utf8');
+  const y = Buffer.from(String(b || ''), 'utf8');
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+const rzpAuth = () => `Basic ${Buffer.from(`${env('RAZORPAY_KEY_ID')}:${env('RAZORPAY_KEY_SECRET')}`).toString('base64')}`;
+
+async function rzp(path, { method = 'GET', body } = {}, fetchImpl = fetch) {
+  const r = await fetchImpl(`https://api.razorpay.com/v1${path}`, {
+    method, headers: { Authorization: rzpAuth(), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data?.error?.description || `Razorpay error ${r.status}`);
+  return data;
+}
+
+export async function createPaymentLink({ order, amountPaise, callbackUrl, shopName }, fetchImpl = fetch) {
+  return rzp('/payment_links', {
+    method: 'POST',
+    body: {
+      amount: amountPaise, currency: 'INR', accept_partial: false,
+      reference_id: `${order.orderNo}-${Date.now().toString(36)}`.slice(0, 40),
+      description: `${shopName} order ${order.orderNo}`.slice(0, 2048),
+      customer: { name: order.customerName, contact: `+91${order.customerPhone}` },
+      notify: { sms: false, email: false }, reminder_enable: false,
+      callback_url: callbackUrl, callback_method: 'get',
+      notes: { orderId: String(order._id), orderNo: order.orderNo },
+    },
+  }, fetchImpl);
+}
+export const fetchPaymentLink = (id, fetchImpl = fetch) => rzp(`/payment_links/${encodeURIComponent(id)}`, {}, fetchImpl);
+
+/** Checks the signature Razorpay adds when it sends the customer back to the bill page. */
+export function verifyLinkCallback(q, secret = env('RAZORPAY_KEY_SECRET')) {
+  const { razorpay_payment_id: pay, razorpay_payment_link_id: link, razorpay_payment_link_reference_id: ref,
+    razorpay_payment_link_status: status, razorpay_signature: sig } = q || {};
+  if (!secret || !pay || !link || !status || !sig) return false;
+  return sameHex(hmacHex(secret, `${link}|${ref || ''}|${status}|${pay}`), sig);
+}
+/** Checks a webhook from Razorpay against the raw request body. */
+export function verifyWebhook(rawBody, signature, secret = env('RAZORPAY_WEBHOOK_SECRET')) {
+  if (!secret || !rawBody || !signature) return false;
+  return sameHex(hmacHex(secret, rawBody), signature);
+}

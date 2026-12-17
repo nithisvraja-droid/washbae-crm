@@ -29,7 +29,8 @@ const settingsSchema = new Schema(
     gstRate: { type: Number, enum: [0, 5, 12, 18], default: 0 },
     gstInclusive: { type: Boolean, default: true },
     billFooter: { type: String, default: 'Thank you! Please collect your clothes within 15 days.' },
-    machines: { type: [String], default: [] }, // e.g. "Washer 1", for machine usage reports
+    machines: { type: [String], default: [] },
+    autoWhatsApp: { type: Boolean, default: true }, // send automatic messages when the WhatsApp API is set up // e.g. "Washer 1", for machine usage reports
     secret: { type: String, select: false }, // signs login cookies; made once, kept in the database
   },
   { timestamps: true }
@@ -57,7 +58,8 @@ const paymentSchema = new Schema(
   {
     receiptNo: String,
     amountPaise: Number,
-    mode: { type: String, enum: ['cash', 'upi', 'card'] },
+    mode: { type: String, enum: ['cash', 'upi', 'card', 'online'] },
+    gatewayId: String, // Razorpay payment id, so a payment is never recorded twice
     at: { type: Date, default: Date.now },
     by: who,
   },
@@ -141,9 +143,19 @@ const customerSchema = new Schema(
     addresses: { type: [String], default: [] },
     promos: { type: Boolean, default: true }, // happy to get offers on WhatsApp
     lastLoginAt: Date,
+    remindedAt: Date, // last automatic payment reminder
   },
   { timestamps: true }
 );
+
+// One-time login codes for the customer portal. Only a keyed hash is stored; MongoDB deletes them when they expire.
+const otpSchema = new Schema({ phone: { type: String, required: true }, hash: String, attempts: { type: Number, default: 0 }, expiresAt: Date }, { timestamps: true });
+otpSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+otpSchema.index({ phone: 1, createdAt: -1 });
+
+// Log of automatic WhatsApp messages, so the owner can see what went out. Kept 90 days.
+const noticeSchema = new Schema({ kind: String, phone: String, ref: String, ok: Boolean, error: String, at: { type: Date, default: Date.now } });
+noticeSchema.index({ at: 1 }, { expireAfterSeconds: 90 * 86400 });
 
 const counterSchema = new Schema({ _id: String, seq: { type: Number, default: 0 } });
 
@@ -154,6 +166,8 @@ export const Order = model('Order', orderSchema);
 export const Counter = model('Counter', counterSchema);
 export const Job = model('Job', jobSchema);
 export const Customer = model('Customer', customerSchema);
+export const Otp = model('Otp', otpSchema);
+export const Notice = model('Notice', noticeSchema);
 
 // Atomic counters: two bills or receipts at the same moment never share a number.
 async function next(name) {
