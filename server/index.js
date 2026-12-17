@@ -155,6 +155,10 @@ const msg = {
   feedback: (req, o) => notify('feedback_request', o.customerPhone, [o.customerName, o.orderNo, billLink(req, o)], o.orderNo),
   pickup: (j) => notify('pickup_confirmed', j.customerPhone, [j.customerName, j.jobNo, j.slot || 'the earliest slot'], j.jobNo),
   delayed: (o) => notify('order_delayed', o.customerPhone, [o.customerName, o.orderNo], o.orderNo),
+  // Alert to the shop's own numbers (Shop settings → Alert numbers)
+  shop: async (what, ref, name, phone, detail) => {
+    for (const to of (await shop()).alertPhones || []) await notify('shop_alert', to, [what, ref, name, phone, detail], ref);
+  },
 };
 
 app.get('/healthz', (req, res) => res.json({ ok: mongoose.connection.readyState === 1 }));
@@ -163,7 +167,7 @@ app.get('/healthz', (req, res) => res.json({ ok: mongoose.connection.readyState 
 const publicShop = (s) => ({
   shopName: s.shopName, address: s.address, phone: s.phone, upiId: s.upiId, gstin: s.gstin,
   gstRate: s.gstRate, gstInclusive: s.gstInclusive, billFooter: s.billFooter, machines: s.machines || [],
-  autoWhatsApp: s.autoWhatsApp !== false, integrations: integrations(),
+  autoWhatsApp: s.autoWhatsApp !== false, integrations: integrations(), alertPhones: s.alertPhones || [],
 });
 app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const pin = String(req.body?.pin || '').trim();
@@ -207,6 +211,11 @@ app.patch('/api/settings', needLogin, needOwner, wrap(async (req, res) => {
   }
   if (b.gstInclusive !== undefined) set.gstInclusive = Boolean(b.gstInclusive);
   if (b.autoWhatsApp !== undefined) set.autoWhatsApp = Boolean(b.autoWhatsApp);
+  if (b.alertPhones !== undefined) {
+    const list = (Array.isArray(b.alertPhones) ? b.alertPhones : String(b.alertPhones).split(',')).map((x) => String(x).trim()).filter(Boolean);
+    if (list.length > 3) throw new InputError('Up to 3 alert numbers');
+    set.alertPhones = [...new Set(list.map((x) => normalizePhone(x)))];
+  }
   if (b.machines !== undefined) {
     const list = (Array.isArray(b.machines) ? b.machines : String(b.machines).split(',')).map((m) => text(m, 30, 'machine name')).filter(Boolean);
     if (list.length > 20) throw new InputError('Up to 20 machines');
@@ -375,6 +384,8 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
   }
   const created = order.toObject();
   later(() => msg.received(req, created));
+  later(() => msg.shop('order', created.orderNo, created.customerName, created.customerPhone,
+    `${created.items.reduce((n, i) => n + i.qty, 0)} pcs · ${rupees(created.totalPaise)} · billed by ${created.createdBy?.name || 'staff'}`));
   res.status(201).json(view(created, req));
 }));
 
@@ -855,6 +866,7 @@ app.post('/api/public/book', rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, sta
   });
   await Customer.updateOne({ phone: job.customerPhone }, { $setOnInsert: { name: job.customerName, addresses: [job.address] } }, { upsert: true }).catch(() => {});
   later(() => msg.pickup(job));
+  later(() => msg.shop('pickup booking', job.jobNo, job.customerName, job.customerPhone, `${job.slot || 'earliest slot'} · ${job.address}${job.notes ? ` · ${job.notes}` : ''}`));
   const s = await shop();
   const shopPhone = String(s.phone || '').replace(/\D/g, '').slice(-10);
   res.status(201).json({
@@ -978,6 +990,7 @@ app.post('/api/my/book', needCustomer, rateLimit({ windowMs: 60 * 60 * 1000, lim
     history: [{ status: 'open', note: 'Booked by the customer in My account' }],
   });
   later(() => msg.pickup(job));
+  later(() => msg.shop('pickup booking', job.jobNo, job.customerName, job.customerPhone, `${job.slot || 'earliest slot'} · ${job.address}${job.notes ? ` · ${job.notes}` : ''}`));
   res.status(201).json({ jobNo: job.jobNo, slot: job.slot });
 }));
 async function saveFeedback(filter, rating, comment) {
@@ -1030,6 +1043,7 @@ async function recordOnline(req, orderId, paymentId, amountPaise) {
     { new: true, lean: true }
   );
   if (o) later(() => msg.receipt(req, o, o.payments[o.payments.length - 1]));
+  if (o) later(() => msg.shop('online payment', receiptNo, o.customerName, o.customerPhone, `${rupees(amountPaise)} for ${o.orderNo} · balance ${rupees(o.balancePaise)}`));
   return o;
 }
 app.get('/b/:token/pay', custLimit, wrap(async (req, res) => {

@@ -27,7 +27,8 @@ const EXAMPLES = ['Asha', 'WB-0012', '₹240', 'Sat, 19 Dec', 'https://washbae.o
 const EXAMPLE_FOR = { order_ready: ['Asha', 'WB-0012', '₹120', 'https://washbae.onrender.com/b/example'], out_for_delivery: ['Asha', 'WB-0012', 'Ravi'],
   payment_receipt: ['Asha', '₹120', 'WB-0012', 'R-0031', '₹0'], payment_reminder: ['Asha', '₹240', 'WB-0012', 'https://washbae.onrender.com/b/example'],
   feedback_request: ['Asha', 'WB-0012', 'https://washbae.onrender.com/b/example'], pickup_confirmed: ['Asha', 'J-0007', 'Sat 19 Dec, 3 – 6 pm'],
-  processing: ['Asha', 'WB-0012', 'washing'], order_delayed: ['Asha', 'WB-0012'] };
+  processing: ['Asha', 'WB-0012', 'washing'], order_delayed: ['Asha', 'WB-0012'],
+  shop_alert: ['pickup booking', 'J-0061', 'Deepa N', '9790011122', 'Today 3 – 6 pm · 22 Brough Road, Erode'] };
 
 /** What Meta needs to create one template. Pure, so it is unit-tested. */
 export function templateDefinition(kind) {
@@ -87,6 +88,7 @@ export async function testRazorpay(fetchImpl = fetch) {
 // ---------- WhatsApp message templates (create these in Meta, same names, language English) ----------
 // Business-started messages must use approved templates; {{n}} are filled in below.
 export const TEMPLATES = {
+  shop_alert: { name: 'wb_shop_alert', body: 'Washbae alert: new {{1}} {{2}} from {{3}} ({{4}}). {{5}}' },
   order_delayed: { name: 'wb_order_delayed', body: 'Hi {{1}}, sorry, your order {{2}} is taking a little longer than planned. We will message you as soon as it is ready.' },
   order_received: { name: 'wb_order_received', body: 'Hi {{1}}, we have received your order {{2}}. Total: {{3}}. Ready by {{4}}. Track and pay here: {{5}}' },
   processing: { name: 'wb_order_processing', body: 'Hi {{1}}, your order {{2}} is now in {{3}}. We will tell you when it is ready.' },

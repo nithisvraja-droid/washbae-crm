@@ -29,8 +29,9 @@ const settingsSchema = new Schema(
     gstRate: { type: Number, enum: [0, 5, 12, 18], default: 0 },
     gstInclusive: { type: Boolean, default: true },
     billFooter: { type: String, default: 'Thank you! Please collect your clothes within 15 days.' },
-    machines: { type: [String], default: [] },
-    autoWhatsApp: { type: Boolean, default: true }, // send automatic messages when the WhatsApp API is set up // e.g. "Washer 1", for machine usage reports
+    machines: { type: [String], default: [] }, // e.g. "Washer 1", for machine usage reports
+    autoWhatsApp: { type: Boolean, default: true }, // send automatic messages when the WhatsApp API is set up
+    alertPhones: { type: [String], default: [] }, // shop numbers that get a WhatsApp alert for every booking, order and online payment
     secret: { type: String, select: false }, // signs login cookies; made once, kept in the database
     keys: { type: Schema.Types.Mixed, select: false, default: {} }, // WhatsApp / Razorpay / MSG91 keys the owner saved in the app; never sent to browsers
   },

@@ -994,6 +994,8 @@ async function settings() {
       <div class="field"><label for="sgstin">GSTIN (leave empty if not registered)</label><input id="sgstin" type="text" maxlength="15" value="${esc(s.gstin)}" style="text-transform:uppercase"></div>
       <div class="row"><div class="field"><label for="srate">GST rate</label><select id="srate">${[0, 5, 12, 18].map((r) => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r ? `${r}%` : 'No GST'}</option>`).join('')}</select></div>
         <div class="field"><label for="sincl">Prices</label><select id="sincl"><option value="1" ${s.gstInclusive !== false ? 'selected' : ''}>Include GST</option><option value="0" ${s.gstInclusive === false ? 'selected' : ''}>GST added on top</option></select></div></div>
+      <div class="field"><label for="salert">Alert numbers (WhatsApp, up to 3, comma separated)</label><input id="salert" type="text" inputmode="tel" maxlength="60" placeholder="98429 27474" value="${esc((s.alertPhones || []).join(', '))}"></div>
+      <p class="mono muted" style="font-size:11px;margin:-6px 0 12px">These numbers get a WhatsApp alert for every new pickup booking, bill and online payment.</p>
       <div class="field"><label for="smach">Machines (comma separated, for usage tracking)</label><input id="smach" type="text" maxlength="400" placeholder="Washer 1, Washer 2, Dry clean machine" value="${esc((s.machines || []).join(', '))}"></div>
       <div class="field"><label for="sfoot">Bill footer</label><input id="sfoot" type="text" maxlength="200" value="${esc(s.billFooter)}"></div>
       <button class="btn primary block">Save settings</button>
@@ -1013,7 +1015,7 @@ async function settings() {
     act(async () => {
       state.shop = await api('/api/settings', { method: 'PATCH', body: {
         shopName: $('#sname').value, address: $('#saddr').value, phone: $('#sphone').value, upiId: $('#supi').value,
-        gstin: $('#sgstin').value, gstRate: Number($('#srate').value), gstInclusive: $('#sincl').value === '1', billFooter: $('#sfoot').value, machines: $('#smach').value,
+        gstin: $('#sgstin').value, gstRate: Number($('#srate').value), gstInclusive: $('#sincl').value === '1', billFooter: $('#sfoot').value, machines: $('#smach').value, alertPhones: $('#salert').value,
       } });
       state.prices = null;
       toast('Settings saved');
@@ -1022,7 +1024,7 @@ async function settings() {
 }
 
 const KIND = { order_received: 'Bill', processing: 'In process', order_ready: 'Ready', out_for_delivery: 'Out for delivery', payment_receipt: 'Receipt',
-  payment_reminder: 'Reminder', feedback_request: 'Rating request', pickup_confirmed: 'Pickup booked' };
+  payment_reminder: 'Reminder', feedback_request: 'Rating request', pickup_confirmed: 'Pickup booked', shop_alert: 'Shop alert', order_delayed: 'Running late' };
 async function drawIntegrations(s) {
   const n = await api('/api/notices').catch(() => null);
   const box = $('#integ');

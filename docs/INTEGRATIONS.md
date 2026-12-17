@@ -61,6 +61,7 @@ You need a phone number that is **not** already used on the WhatsApp app (a new 
 | `wb_feedback_request` | Utility | Hi {{1}}, your order {{2}} has been delivered. Could you rate us? It takes 10 seconds: {{3}} |
 | `wb_pickup_confirmed` | Utility | Hi {{1}}, your pickup {{2}} is booked for {{3}}. We will message you before we arrive. |
 | `wb_order_delayed` | Utility | Hi {{1}}, sorry, your order {{2}} is taking a little longer than planned. We will message you as soon as it is ready. |
+| `wb_shop_alert` | Utility | Washbae alert: new {{1}} {{2}} from {{3}} ({{4}}). {{5}} |
 | `wb_login_code` | **Authentication** | (Meta writes the text.) Choose "Copy code" button. |
 
 Meta asks for an example value for each `{{n}}`; use things like `Asha`, `WB-0012`, `₹240`, `Sat, 19 Dec`,
@@ -77,6 +78,7 @@ When the WhatsApp keys are in, these go out on their own:
 | Any payment (cash, UPI, card, online) | receipt |
 | Delivered | rating request |
 | Customer books a pickup | pickup confirmed |
+| New booking, bill or online payment | alert to the shop's **Alert numbers** (Shop settings) |
 | Owner taps **Dues → Send automatic reminders** | payment reminder (once a day at most per customer) |
 
 The owner can switch automatic messages off in Shop settings. Every message is listed there with Sent/Failed.
