@@ -561,7 +561,7 @@ app.get('/api/analytics', needLogin, needOwner, wrap(async (req, res) => {
     byDay[d].bills++; byDay[d].paise += o.totalPaise;
     const pcs = o.items.reduce((n, i) => n + i.qty, 0);
     for (const i of o.items) {
-      const g = i.service || 'Other';
+      const g = i.service || String(i.name || '').split(' – ')[1] || 'Other';
       byService[g] = byService[g] || { name: g, qty: 0, paise: 0 };
       byService[g].qty += i.qty; byService[g].paise += i.linePaise;
       byItem[i.name] = byItem[i.name] || { name: i.name, qty: 0, paise: 0 };

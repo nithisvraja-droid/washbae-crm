@@ -659,7 +659,7 @@ async function reports() {
 }
 
 // ---------- owner: analytics (week, month, any range) ----------
-const hrs = (h) => (h == null ? '—' : h < 24 ? `${Math.round(h)} h` : `${(h / 24).toFixed(1)} days`);
+const hrs = (h) => (h == null ? '—' : h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 24 ? `${Math.round(h)} h` : `${(h / 24).toFixed(1)} days`);
 function rangeFor(k) {
   const t = ymd();
   const d = (n) => ymd(new Date(Date.now() - n * 86400000));
@@ -674,6 +674,11 @@ function rangeFor(k) {
   }
   return state.aRange || [d(6), t];
 }
+const dayList = (from, to) => {
+  const out = [];
+  for (let t = Date.parse(`${from}T00:00:00Z`), end = Date.parse(`${to}T00:00:00Z`); t <= end && out.length < 400; t += 86400000) out.push(new Date(t).toISOString().slice(0, 10));
+  return out.slice(-31);
+};
 async function analytics() {
   const preset = state.aPreset || '7';
   const [from, to] = preset === 'custom' ? state.aRange : rangeFor(preset);
@@ -700,7 +705,7 @@ async function analytics() {
       <div class="tile"><div class="k">Cancelled</div><div class="v">${T.cancelled}</div></div>
     </div>
     <h2>Billed per day</h2>
-    <div class="card">${a.byDay.length ? `<div class="bars">${a.byDay.slice(-31).map((x) => `<div title="${x.day}: ${rupees(x.paise)} · ${x.bills} bills"><i style="height:${Math.max(3, (x.paise / maxDay) * 100)}%"></i><span>${Number(x.day.slice(8))}</span></div>`).join('')}</div>` : '<p class="mono muted" style="margin:0;font-size:13px">No bills in this range.</p>'}</div>
+    <div class="card">${a.byDay.length ? `<div class="bars">${dayList(a.from, a.to).map((day) => { const x = a.byDay.find((y) => y.day === day); return `<div title="${day}: ${x ? `${rupees(x.paise)} · ${x.bills} bills` : '₹0'}"><i style="height:${x ? Math.max(3, (x.paise / maxDay) * 100) : 0}%"></i><span>${Number(day.slice(8))}</span></div>`; }).join('')}</div>` : '<p class="mono muted" style="margin:0;font-size:13px">No bills in this range.</p>'}</div>
     <h2>Services</h2>
     <div class="card">${a.byService.map((x) => `<div class="hbar"><span>${esc(x.name)}</span><i style="width:${(x.paise / maxSvc) * 100}%"></i><b>${rupees(x.paise)}</b></div>`).join('') || '<p class="mono muted" style="margin:0;font-size:13px">—</p>'}
       ${a.topItems.length ? `<p class="mono muted" style="font-size:12px;margin:12px 0 0">Top items: ${a.topItems.map((x) => `${esc(x.name)} (${x.qty})`).join(', ')}</p>` : ''}</div>
