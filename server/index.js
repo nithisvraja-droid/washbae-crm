@@ -903,7 +903,11 @@ ${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(
 <body><main class="bill"><div class="brand"><span>${escapeHtml(s.shopName.toLowerCase())}</span><i>bill</i></div>${body}</main></body></html>`;
 }
 
-app.use(express.static(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public'), { maxAge: PROD ? '1h' : 0, extensions: ['html'] }));
+// Code and pages are re-checked on every load (cheap 304s), so phones always get the newest version; fonts and icons are cached.
+app.use(express.static(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public'), {
+  extensions: ['html'],
+  setHeaders: (res, file) => res.setHeader('Cache-Control', /\.(woff2|png|ico)$/.test(file) && PROD ? 'public, max-age=604800' : 'no-cache'),
+}));
 
 app.use((err, req, res, next) => {
   if (err instanceof InputError) return res.status(400).json({ error: err.message });
