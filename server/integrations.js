@@ -6,19 +6,88 @@
 //   Online payments (Razorpay): RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-const env = (k) => String(process.env[k] || '').trim();
+// Keys come from Render's environment first, then from what the owner saved in the app (More → Connect WhatsApp & payments).
+let stored = {};
+export const setStoredKeys = (k) => { stored = k || {}; };
+const env = (k) => String(process.env[k] || stored[k] || '').trim();
+export const keySource = (k) => (String(process.env[k] || '').trim() ? 'render' : String(stored[k] || '').trim() ? 'app' : null);
+export const KEY_NAMES = ['WA_TOKEN', 'WA_PHONE_ID', 'WA_BUSINESS_ID', 'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET', 'MSG91_AUTH_KEY', 'MSG91_OTP_TEMPLATE_ID'];
+export const SECRET_KEYS = new Set(['WA_TOKEN', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET', 'MSG91_AUTH_KEY']);
 
 export const config = () => ({
   whatsapp: !!(env('WA_TOKEN') && env('WA_PHONE_ID')),
   sms: !!(env('MSG91_AUTH_KEY') && env('MSG91_OTP_TEMPLATE_ID')),
   payments: !!(env('RAZORPAY_KEY_ID') && env('RAZORPAY_KEY_SECRET')),
   webhook: !!env('RAZORPAY_WEBHOOK_SECRET'),
+  templatesManaged: !!(env('WA_TOKEN') && env('WA_BUSINESS_ID')),
 });
 export const otpEnabled = () => config().whatsapp || config().sms;
+
+const EXAMPLES = ['Asha', 'WB-0012', '₹240', 'Sat, 19 Dec', 'https://washbae.onrender.com/b/example'];
+const EXAMPLE_FOR = { order_ready: ['Asha', 'WB-0012', '₹120', 'https://washbae.onrender.com/b/example'], out_for_delivery: ['Asha', 'WB-0012', 'Ravi'],
+  payment_receipt: ['Asha', '₹120', 'WB-0012', 'R-0031', '₹0'], payment_reminder: ['Asha', '₹240', 'WB-0012', 'https://washbae.onrender.com/b/example'],
+  feedback_request: ['Asha', 'WB-0012', 'https://washbae.onrender.com/b/example'], pickup_confirmed: ['Asha', 'J-0007', 'Sat 19 Dec, 3 – 6 pm'],
+  processing: ['Asha', 'WB-0012', 'washing'], order_delayed: ['Asha', 'WB-0012'] };
+
+/** What Meta needs to create one template. Pure, so it is unit-tested. */
+export function templateDefinition(kind) {
+  const t = TEMPLATES[kind];
+  const language = env('WA_LANG') || 'en';
+  if (kind === 'otp') {
+    return { name: t.name, language, category: 'AUTHENTICATION', components: [
+      { type: 'BODY', add_security_recommendation: true }, { type: 'FOOTER', code_expiration_minutes: 10 },
+      { type: 'BUTTONS', buttons: [{ type: 'OTP', otp_type: 'COPY_CODE', text: 'Copy code' }] }] };
+  }
+  const n = (t.body.match(/\{\{\d+\}\}/g) || []).length;
+  const example = (EXAMPLE_FOR[kind] || EXAMPLES).slice(0, n);
+  return { name: t.name, language, category: 'UTILITY', components: [{ type: 'BODY', text: t.body, ...(n ? { example: { body_text: [example] } } : {}) }] };
+}
+
+const graph = async (path, { method = 'GET', body } = {}, fetchImpl = fetch) => {
+  const r = await fetchImpl(`https://graph.facebook.com/${env('WA_API_VERSION') || 'v23.0'}/${path}`, {
+    method, headers: { Authorization: `Bearer ${env('WA_TOKEN')}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data?.error?.error_user_msg || data?.error?.message || `Meta error ${r.status}`);
+  return data;
+};
+
+/** Approval status of every Washbae template in the owner's WhatsApp account. */
+export async function templateStatus(fetchImpl = fetch) {
+  const data = await graph(`${env('WA_BUSINESS_ID')}/message_templates?fields=name,status,rejected_reason&limit=200`, {}, fetchImpl);
+  const byName = new Map((data.data || []).map((t) => [t.name, t]));
+  return Object.entries(TEMPLATES).map(([kind, t]) => ({ kind, name: t.name, status: byName.get(t.name)?.status || 'MISSING', reason: byName.get(t.name)?.rejected_reason || '' }));
+}
+/** Creates any missing templates in one go, so the owner never types them. */
+export async function createTemplates(fetchImpl = fetch) {
+  const have = new Set((await templateStatus(fetchImpl)).filter((t) => t.status !== 'MISSING').map((t) => t.name));
+  const out = [];
+  for (const kind of Object.keys(TEMPLATES)) {
+    const def = templateDefinition(kind);
+    if (have.has(def.name)) { out.push({ name: def.name, ok: true, already: true }); continue; }
+    try {
+      const r = await graph(`${env('WA_BUSINESS_ID')}/message_templates`, { method: 'POST', body: def }, fetchImpl);
+      out.push({ name: def.name, ok: true, status: r.status });
+    } catch (e) { out.push({ name: def.name, ok: false, error: e.message }); }
+  }
+  return out;
+}
+/** Sends Meta's ready-made hello_world template, which every new WhatsApp account has, to check the connection. */
+export async function sendTestWhatsApp(phone, fetchImpl = fetch) {
+  return graph(`${env('WA_PHONE_ID')}/messages`, { method: 'POST', body: {
+    messaging_product: 'whatsapp', to: `91${phone}`, type: 'template', template: { name: 'hello_world', language: { code: 'en_US' } } } }, fetchImpl);
+}
+/** Checks Razorpay keys by listing one payment link. */
+export async function testRazorpay(fetchImpl = fetch) {
+  await rzp('/payment_links?count=1', {}, fetchImpl);
+  return { ok: true, mode: env('RAZORPAY_KEY_ID').startsWith('rzp_live_') ? 'live' : 'test' };
+}
 
 // ---------- WhatsApp message templates (create these in Meta, same names, language English) ----------
 // Business-started messages must use approved templates; {{n}} are filled in below.
 export const TEMPLATES = {
+  order_delayed: { name: 'wb_order_delayed', body: 'Hi {{1}}, sorry, your order {{2}} is taking a little longer than planned. We will message you as soon as it is ready.' },
   order_received: { name: 'wb_order_received', body: 'Hi {{1}}, we have received your order {{2}}. Total: {{3}}. Ready by {{4}}. Track and pay here: {{5}}' },
   processing: { name: 'wb_order_processing', body: 'Hi {{1}}, your order {{2}} is now in {{3}}. We will tell you when it is ready.' },
   order_ready: { name: 'wb_order_ready', body: 'Hi {{1}}, your order {{2}} is ready. Balance to pay: {{3}}. Bill: {{4}}' },

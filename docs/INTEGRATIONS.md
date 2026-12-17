@@ -1,7 +1,11 @@
 # Switching on WhatsApp automation, login codes and online payments
 
-Everything is already built. Each part stays off until its keys are added in
-**Render → washbae → Environment** (or the linked Environment Group). After saving, Render restarts the app
+Everything is already built. **The easy way:** log in as owner → **More → Connect WhatsApp & payments**.
+That page has the same steps, boxes to paste each key, test buttons, a one-tap **Create message templates**
+button (no typing templates in Meta) and a **Make webhook secret** button for Razorpay. No Render, no code.
+
+Advanced alternative: put the keys in **Render → washbae → Environment** (or the linked Environment Group);
+Render values take priority over keys saved in the app. After saving, Render restarts the app
 and **More → Shop settings → Automation & payments** shows ON.
 
 Never paste these keys into chat or into the code. They only go into Render.
@@ -56,6 +60,7 @@ You need a phone number that is **not** already used on the WhatsApp app (a new 
 | `wb_payment_reminder` | Utility | Hi {{1}}, a balance of {{2}} is pending for your orders {{3}}. Pay here: {{4}} |
 | `wb_feedback_request` | Utility | Hi {{1}}, your order {{2}} has been delivered. Could you rate us? It takes 10 seconds: {{3}} |
 | `wb_pickup_confirmed` | Utility | Hi {{1}}, your pickup {{2}} is booked for {{3}}. We will message you before we arrive. |
+| `wb_order_delayed` | Utility | Hi {{1}}, sorry, your order {{2}} is taking a little longer than planned. We will message you as soon as it is ready. |
 | `wb_login_code` | **Authentication** | (Meta writes the text.) Choose "Copy code" button. |
 
 Meta asks for an example value for each `{{n}}`; use things like `Asha`, `WB-0012`, `₹240`, `Sat, 19 Dec`,

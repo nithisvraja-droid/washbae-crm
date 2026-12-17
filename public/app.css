@@ -181,3 +181,6 @@ input:focus, select:focus { border-color: var(--pink); box-shadow: 0 0 0 3px var
 @media (min-width: 720px) { .tiles { grid-template-columns: repeat(4, 1fr); } }
 #apreset { flex-wrap: wrap; }
 #apreset button { flex: 1 0 33%; border-bottom: 1px solid var(--line); }
+.steps { margin: 10px 0 14px; padding-left: 20px; font-size: 14px; line-height: 1.55; }
+.steps li { margin-bottom: 6px; }
+.steps a { color: var(--pink-ink, #c4007f); }

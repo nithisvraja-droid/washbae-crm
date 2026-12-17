@@ -15,7 +15,7 @@ const fake = (status, body, calls = []) => {
 
 test('everything is off until keys are set', async () => {
   clear();
-  assert.deepEqual(config(), { whatsapp: false, sms: false, payments: false, webhook: false });
+  assert.deepEqual(config(), { whatsapp: false, sms: false, payments: false, webhook: false, templatesManaged: false });
   assert.equal(otpEnabled(), false);
   const r = await sendWhatsApp('9000000002', 'order_ready', ['A', 'WB-1', '₹0', 'x'], fake(200, {}));
   assert.equal(r.skipped, true);
@@ -101,4 +101,44 @@ test('webhook is accepted only with a correct signature', () => {
   assert.equal(verifyWebhook(body, sig, 'wh'), true);
   assert.equal(verifyWebhook(body + ' ', sig, 'wh'), false);
   assert.equal(verifyWebhook(body, sig, ''), false);
+});
+
+import { setStoredKeys, keySource, templateDefinition, createTemplates } from '../server/integrations.js';
+
+test('keys saved in the app switch features on; Render keys win', () => {
+  clear();
+  setStoredKeys({ RAZORPAY_KEY_ID: 'rzp_test_app', RAZORPAY_KEY_SECRET: 'appsecret1' });
+  assert.equal(config().payments, true);
+  assert.equal(keySource('RAZORPAY_KEY_ID'), 'app');
+  process.env.RAZORPAY_KEY_ID = 'rzp_test_render';
+  assert.equal(keySource('RAZORPAY_KEY_ID'), 'render');
+  setStoredKeys({});
+  clear();
+  assert.equal(config().payments, false);
+});
+
+test('every template has exactly one example per placeholder', () => {
+  for (const kind of Object.keys(TEMPLATES)) {
+    const d = templateDefinition(kind);
+    if (kind === 'otp') { assert.equal(d.category, 'AUTHENTICATION'); continue; }
+    const n = (d.components[0].text.match(/\{\{\d+\}\}/g) || []).length;
+    assert.equal(d.category, 'UTILITY');
+    assert.equal(d.components[0].example.body_text[0].length, n, kind);
+    assert.match(d.name, /^[a-z0-9_]+$/);
+  }
+});
+
+test('creating templates skips ones that already exist', async () => {
+  clear();
+  setStoredKeys({ WA_TOKEN: 'x'.repeat(50), WA_PHONE_ID: '111', WA_BUSINESS_ID: '222' });
+  const posted = [];
+  const f = async (url, opts) => {
+    if (opts.method === 'POST') { posted.push(JSON.parse(opts.body).name); return { ok: true, status: 200, json: async () => ({ status: 'PENDING' }) }; }
+    return { ok: true, status: 200, json: async () => ({ data: [{ name: 'wb_order_ready', status: 'APPROVED' }] }) };
+  };
+  const out = await createTemplates(f);
+  assert.equal(out.length, Object.keys(TEMPLATES).length);
+  assert.ok(!posted.includes('wb_order_ready'));
+  assert.equal(posted.length, Object.keys(TEMPLATES).length - 1);
+  setStoredKeys({});
 });

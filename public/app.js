@@ -89,7 +89,7 @@ function shell() {
   const links = isOwner()
     ? [['dashboard', 'Today'], ['new', 'New bill'], ['orders', 'Orders'], ['tasks', 'Tasks'], ['more', 'More']]
     : [['new', 'New bill'], ['orders', 'Orders'], ['tasks', 'Tasks'], ['facility', 'Facility'], ['more', 'More']];
-  const group = { order: 'orders', dues: 'more', reports: 'more', analytics: 'more', customers: 'more', customer: 'more', prices: 'more', staff: 'more', settings: 'more', facility: isOwner() ? 'more' : 'facility' };
+  const group = { order: 'orders', dues: 'more', reports: 'more', analytics: 'more', customers: 'more', customer: 'more', setup: 'more', prices: 'more', staff: 'more', settings: 'more', facility: isOwner() ? 'more' : 'facility' };
   const cur = group[here] || here;
   $('#nav').innerHTML = links.map(([k, t]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''}">${t}</a>`).join('');
 }
@@ -99,7 +99,7 @@ $('#logout').onclick = () => act(async () => {
   location.hash = '#/login';
 });
 
-const OWNER_ONLY = ['dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings'];
+const OWNER_ONLY = ['dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup'];
 async function route() {
   const [, page, arg] = location.hash.split('/');
   if (!state.user && page !== 'login') return (location.hash = '#/login');
@@ -107,7 +107,7 @@ async function route() {
   if (!isOwner() && OWNER_ONLY.includes(page)) return (location.hash = '#/new');
   shell();
   window.scrollTo(0, 0);
-  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, more };
+  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more };
   try { await (pages[page] || newBill)(); } catch (e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
@@ -619,9 +619,14 @@ async function dashboard() {
       const label = new Date(day + 'T12:00:00Z').toLocaleDateString('en-IN', { weekday: 'short' });
       return `<div class="${i === 6 ? 'today' : ''}" title="${label}: ${w ? rupees(w.paise) : '₹0'}"><i style="height:${w ? Math.max(3, (w.paise / max) * 100) : 0}%"></i><span>${label}</span></div>`;
     }).join('')}</div></div>
-    ${d.overdue.length ? `<h2>Late orders</h2><div class="list">${d.overdue.map((o) => `
+    ${d.overdue.length ? `<h2>Late orders</h2>${state.shop.integrations?.whatsapp ? '<button class="btn block" id="lateMsg" style="margin-bottom:10px">Message late customers on WhatsApp</button>' : ''}<div class="list">${d.overdue.map((o) => `
       <a class="o" href="#/order/${o._id}"><div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${esc(o.customerName)}</span><span class="due late">Due ${fmtDate(o.dueDate)}</span></div></a>`).join('')}</div>` : ''}`;
   $$('[data-view]').forEach((a) => (a.onclick = () => (state.list.view = a.dataset.view)));
+  $('#lateMsg') && ($('#lateMsg').onclick = () => act(async () => {
+    if (!confirm('Send a "taking a little longer" WhatsApp message to every customer with a late order?')) return;
+    const r = await api('/api/orders/late/notify', { method: 'POST' });
+    toast(`Sent ${r.sent}${r.failed ? ` · ${r.failed} failed` : ''}`);
+  }));
 }
 
 // ---------- reports ----------
@@ -784,6 +789,109 @@ async function customer(phone) {
   $('#billThem').onclick = () => { state.draft = { ...blankDraft(), name: c.name || '', phone: c.phone, address: c.addresses[0] || '' }; };
 }
 
+// ---------- owner: connect WhatsApp, payments and SMS (no Render, no code) ----------
+const META = 'https://developers.facebook.com/apps';
+async function setup() {
+  const v = await api('/api/setup');
+  const k = v.keys;
+  const field = (name, label, hint, secret) => `<div class="field"><label for="k_${name}">${label}${k[name].set ? ` <span style="color:var(--ok)">· saved ${esc(k[name].value)}</span>` : ''}</label>
+    <input id="k_${name}" data-key="${name}" type="${secret ? 'password' : 'text'}" autocomplete="off" spellcheck="false" placeholder="${k[name].set ? 'Leave empty to keep it' : esc(hint)}" ${k[name].source === 'render' ? 'disabled' : ''}></div>`;
+  const status = (on, text) => `<span class="pill ${on ? 'delivered' : ''}" style="float:right">${on ? 'ON' : text}</span>`;
+  const steps = (list) => `<ol class="steps">${list.map((x) => `<li>${x}</li>`).join('')}</ol>`;
+  view.innerHTML = `
+    <h1>connect <b class="p">apps</b></h1>
+    <p class="kicker">WhatsApp messages, login codes and online payments · about 1 hour, once</p>
+
+    <h2>1 · WhatsApp ${status(v.config.whatsapp, 'Off')}</h2>
+    <div class="card">
+      <details ${v.config.whatsapp ? '' : 'open'}><summary class="mono" style="cursor:pointer;font-size:13px"><b>How to get these (step by step)</b></summary>
+      ${steps([
+        'Get a <b>new SIM number</b> that is not used on the WhatsApp app. This becomes the shop\'s official WhatsApp sender.',
+        'Open <a href="https://business.facebook.com" target="_blank" rel="noopener">business.facebook.com</a> and create a business portfolio called “Washbae”.',
+        `Open <a href="${META}" target="_blank" rel="noopener">developers.facebook.com/apps</a> → <b>Create app</b> → type <b>Business</b> → add the <b>WhatsApp</b> product.`,
+        'WhatsApp → <b>API Setup</b> → <b>Add phone number</b>, verify the new SIM by SMS, display name “Washbae”. Copy the <b>Phone number ID</b> and the <b>WhatsApp Business Account ID</b> shown there.',
+        'Business settings → Users → <b>System users</b> → Add (Admin) → <b>Generate new token</b> for your app, expiry <b>Never</b>, tick <i>whatsapp_business_messaging</i> and <i>whatsapp_business_management</i>. Copy the token.',
+        'In WhatsApp Manager → Payment settings, add a card (Meta charges a small fee per message).',
+        'Paste the three values below, tap <b>Save</b>, then <b>Send test</b> and <b>Create message templates</b>.',
+      ])}</details>
+      ${field('WA_TOKEN', 'Access token (permanent)', 'EAAG…', true)}
+      <div class="row">${field('WA_PHONE_ID', 'Phone number ID', '1234567890…')}${field('WA_BUSINESS_ID', 'WhatsApp Business Account ID', '1098765432…')}</div>
+      <button class="btn primary block" data-save="WA_TOKEN,WA_PHONE_ID,WA_BUSINESS_ID">Save WhatsApp</button>
+      ${v.config.whatsapp ? `
+      <div class="row" style="margin-top:12px"><input id="testPhone" type="tel" inputmode="numeric" maxlength="14" placeholder="Your mobile, for a test" aria-label="Mobile for test message"><button class="btn" id="waTest" style="flex:none">Send test</button></div>` : ''}
+      ${v.config.templatesManaged ? `
+      <h2 style="margin-top:18px">Message templates</h2>
+      <p class="mono muted" style="font-size:12px;margin:0 0 10px">Meta must approve each message once. Tap create, then check back in a few hours.</p>
+      <div id="tpl" class="mono" style="font-size:12px"></div>
+      <div class="row" style="margin-top:10px"><button class="btn black" id="tplCreate">Create message templates</button><button class="btn" id="tplCheck">Check approval</button></div>` : ''}
+    </div>
+
+    <h2>2 · Online payments ${status(v.config.payments, 'Off')}</h2>
+    <div class="card">
+      <details ${v.config.payments ? '' : 'open'}><summary class="mono" style="cursor:pointer;font-size:13px"><b>How to get these (step by step)</b></summary>
+      ${steps([
+        'Sign up at <a href="https://dashboard.razorpay.com/signup" target="_blank" rel="noopener">razorpay.com</a> with the shop\'s details. Test mode works at once; real payments start after KYC (PAN, bank account, business proof).',
+        'Razorpay dashboard → Account &amp; Settings → <b>API Keys</b> → <b>Generate key</b>. Paste the Key ID and Key Secret below and tap <b>Save</b>.',
+        'Tap <b>Make webhook secret</b> below. In Razorpay → <b>Webhooks</b> → <b>Add new webhook</b>, paste the URL and the secret shown here and tick the event <b>payment_link.paid</b>.',
+        'Tap <b>Test keys</b>. Then open any unpaid bill link and try <b>Pay online</b>.',
+      ])}</details>
+      <div class="row">${field('RAZORPAY_KEY_ID', 'Key ID', 'rzp_test_…')}${field('RAZORPAY_KEY_SECRET', 'Key Secret', '••••', true)}</div>
+      <button class="btn primary block" data-save="RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET">Save Razorpay</button>
+      <div class="kv" style="margin-top:14px"><span>Webhook URL</span><button class="link" data-copy="${esc(v.webhookUrl)}">Copy</button></div>
+      <p class="mono" style="font-size:12px;word-break:break-all;margin:0">${esc(v.webhookUrl)}</p>
+      <div class="kv" style="margin-top:8px"><span>Webhook secret ${k.RAZORPAY_WEBHOOK_SECRET.set ? '<b style="color:var(--ok)">· saved</b>' : ''}</span><button class="link" id="mkSecret">${k.RAZORPAY_WEBHOOK_SECRET.set ? 'Make a new one' : 'Make webhook secret'}</button></div>
+      <p class="mono" id="secretOut" style="font-size:12px;word-break:break-all;margin:0"></p>
+      ${v.config.payments ? '<button class="btn block" id="rzpTest" style="margin-top:12px">Test keys</button>' : ''}
+    </div>
+
+    <h2>3 · SMS login codes <span class="muted">(optional)</span> ${status(v.config.sms, 'Off')}</h2>
+    <div class="card">
+      <p class="mono muted" style="font-size:12px;margin:0 0 10px">Not needed if WhatsApp is on: login codes go by WhatsApp. SMS is a backup. It needs MSG91 plus DLT registration (TRAI rule), which takes a few days.</p>
+      <div class="row">${field('MSG91_AUTH_KEY', 'MSG91 auth key', '••••', true)}${field('MSG91_OTP_TEMPLATE_ID', 'OTP template ID', '64f…')}</div>
+      <button class="btn block" data-save="MSG91_AUTH_KEY,MSG91_OTP_TEMPLATE_ID">Save SMS</button>
+    </div>
+    <p class="mono muted" style="font-size:11px">Keys are stored on the shop's server and never shown again in full. Customer login codes switch on by themselves once WhatsApp or SMS is on.</p>`;
+
+  $$('[data-save]').forEach((b) => (b.onclick = () => act(async () => {
+    const body = {};
+    b.dataset.save.split(',').forEach((name) => { const v2 = $(`#k_${name}`).value.trim(); if (v2) body[name] = v2; });
+    if (!Object.keys(body).length) throw new Error('Paste at least one value first');
+    await api('/api/setup', { method: 'PATCH', body });
+    toast('Saved');
+    await loadSession();
+    await setup();
+  })));
+  $$('[data-copy]').forEach((b) => (b.onclick = () => act(async () => { await navigator.clipboard.writeText(b.dataset.copy); toast('Copied'); })));
+  $('#mkSecret').onclick = () => act(async () => {
+    if (k.RAZORPAY_WEBHOOK_SECRET.set && !confirm('Make a new secret? You must paste the new one into Razorpay again.')) return;
+    const r = await api('/api/setup', { method: 'PATCH', body: { generateWebhookSecret: true } });
+    $('#secretOut').innerHTML = `${esc(r.newWebhookSecret)} <button class="link" id="cpSecret">Copy</button><br><span style="color:var(--warn)">Paste this into Razorpay now. It won't be shown again.</span>`;
+    $('#cpSecret').onclick = () => act(async () => { await navigator.clipboard.writeText(r.newWebhookSecret); toast('Copied'); });
+  });
+  $('#waTest') && ($('#waTest').onclick = () => act(async () => {
+    await api('/api/setup/whatsapp/test', { method: 'POST', body: { phone: $('#testPhone').value } });
+    toast('Test sent. Check WhatsApp on that phone.');
+  }));
+  $('#rzpTest') && ($('#rzpTest').onclick = () => act(async () => {
+    const r = await api('/api/setup/razorpay/test', { method: 'POST' });
+    toast(`Razorpay keys work (${r.mode} mode)`);
+  }));
+  const STATUS = { APPROVED: ['Approved', 'var(--ok)'], PENDING: ['Waiting for Meta', 'var(--muted)'], REJECTED: ['Rejected', 'var(--warn)'], MISSING: ['Not created', 'var(--muted)'] };
+  const drawTpl = (list) => {
+    $('#tpl').innerHTML = list.map((t) => { const [label, color] = STATUS[t.status] || [t.status, 'var(--muted)']; return `<div class="kv"><span>${esc(t.name)}${t.reason && t.reason !== 'NONE' ? `<br><small>${esc(t.reason)}</small>` : ''}</span><b style="color:${color}">${label}</b></div>`; }).join('');
+  };
+  if ($('#tpl')) {
+    api('/api/setup/whatsapp/templates').then(drawTpl).catch((e) => { $('#tpl').textContent = e.message; });
+    $('#tplCheck').onclick = () => act(async () => drawTpl(await api('/api/setup/whatsapp/templates')));
+    $('#tplCreate').onclick = () => act(async () => {
+      const r = await api('/api/setup/whatsapp/templates', { method: 'POST' });
+      const bad = r.filter((x) => !x.ok);
+      toast(bad.length ? `${bad.length} failed: ${bad[0].error}` : 'Templates sent to Meta for approval');
+      drawTpl(await api('/api/setup/whatsapp/templates'));
+    });
+  }
+}
+
 // ---------- owner: price list ----------
 async function prices() {
   const all = await api('/api/prices?all=1');
@@ -927,7 +1035,8 @@ async function drawIntegrations(s) {
     ${row(i.payments, 'Online payments (Razorpay)', 'Not set up')}
     ${i.payments && !i.webhook ? '<p class="mono" style="font-size:12px;color:var(--warn);margin:6px 0 0">Add the Razorpay webhook secret so payments are recorded even if the customer closes the page.</p>' : ''}
     ${i.whatsapp ? `<label class="mini" style="margin:12px 0 4px"><input type="checkbox" id="autoWa" ${s.autoWhatsApp !== false ? 'checked' : ''}> Send messages automatically</label>` : ''}
-    <p class="mono muted" style="font-size:11px;margin:10px 0 0">${i.whatsapp && i.payments && n.otp ? 'All set.' : 'Add the keys in Render → Environment to switch these on. Until then, WhatsApp buttons and UPI work as before.'}</p>
+    <p class="mono muted" style="font-size:11px;margin:10px 0 0">${i.whatsapp && i.payments && n.otp ? 'All set.' : 'Until these are on, the one-tap WhatsApp buttons and UPI links work as before.'}</p>
+    <a class="btn black block" href="#/setup" style="margin-top:10px">Connect WhatsApp &amp; payments</a>
     ${n.recent.length ? `<h2 style="margin-top:16px">Recent messages</h2>${n.recent.map((m) => `<div class="kv"><span>${fmtTime(m.at)} · ${esc(KIND[m.kind] || m.kind)} · ${esc(m.phone)}${m.ok ? '' : `<br><small style="color:var(--warn)">${esc(m.error || 'Failed')}</small>`}</span><b style="color:${m.ok ? 'var(--ok)' : 'var(--warn)'}">${m.ok ? 'Sent' : 'Failed'}</b></div>`).join('')}` : ''}`;
   $('#autoWa') && ($('#autoWa').onchange = (e) => act(async () => {
     state.shop = await api('/api/settings', { method: 'PATCH', body: { autoWhatsApp: e.target.checked } });
@@ -938,7 +1047,7 @@ async function drawIntegrations(s) {
 // ---------- more ----------
 function more() {
   const items = isOwner()
-    ? [['facility', 'Facility board', 'Orders by station: washing, ironing, packing'], ['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'],
+    ? [['setup', 'Connect WhatsApp & payments', 'Automatic messages, login codes, online payments'], ['facility', 'Facility board', 'Orders by station: washing, ironing, packing'], ['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'],
       ['analytics', 'Week & month analytics', 'Trends, services, staff performance, machines, ratings'],
       ['customers', 'Customers', 'Customer list, history, WhatsApp offers'],
       ['reports', 'Reports & exports', 'Daily collections, staff cash, Tally CSV'], ['prices', 'Price list', 'Prices and ready-by days'],

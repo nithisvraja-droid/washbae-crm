@@ -32,6 +32,7 @@ const settingsSchema = new Schema(
     machines: { type: [String], default: [] },
     autoWhatsApp: { type: Boolean, default: true }, // send automatic messages when the WhatsApp API is set up // e.g. "Washer 1", for machine usage reports
     secret: { type: String, select: false }, // signs login cookies; made once, kept in the database
+    keys: { type: Schema.Types.Mixed, select: false, default: {} }, // WhatsApp / Razorpay / MSG91 keys the owner saved in the app; never sent to browsers
   },
   { timestamps: true }
 );
@@ -101,6 +102,7 @@ const orderSchema = new Schema(
     verified: { type: Boolean, default: false }, // pieces counted and checked with the customer
     worker: who, // who processes this order in the facility
     feedback: feedbackSchema,
+    delayNotifiedAt: Date, // last 'running late' message
     dueDate: Date,
     token: { type: String, required: true, unique: true },
     createdBy: who,

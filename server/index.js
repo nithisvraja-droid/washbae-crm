@@ -18,7 +18,11 @@ import {
 import { writeInvoicePdf } from './pdf.js';
 import {
   config as integrations, otpEnabled, sendWhatsApp, sendOtp, createPaymentLink, fetchPaymentLink, verifyLinkCallback, verifyWebhook,
+  setStoredKeys, keySource, KEY_NAMES, SECRET_KEYS, templateStatus, createTemplates, sendTestWhatsApp, testRazorpay,
 } from './integrations.js';
+async function loadKeys() {
+  setStoredKeys((await Settings.findById('shop').select('+keys').lean())?.keys || {});
+}
 
 const PROD = process.env.NODE_ENV === 'production';
 const PORT = process.env.PORT || 3000;
@@ -150,6 +154,7 @@ const msg = {
   receipt: (req, o, p) => notify('payment_receipt', o.customerPhone, [o.customerName, rupees(p.amountPaise), o.orderNo, p.receiptNo, rupees(o.balancePaise)], p.receiptNo),
   feedback: (req, o) => notify('feedback_request', o.customerPhone, [o.customerName, o.orderNo, billLink(req, o)], o.orderNo),
   pickup: (j) => notify('pickup_confirmed', j.customerPhone, [j.customerName, j.jobNo, j.slot || 'the earliest slot'], j.jobNo),
+  delayed: (o) => notify('order_delayed', o.customerPhone, [o.customerName, o.orderNo], o.orderNo),
 };
 
 app.get('/healthz', (req, res) => res.json({ ok: mongoose.connection.readyState === 1 }));
@@ -526,6 +531,73 @@ app.post('/api/dues/remind', needLogin, needOwner, wrap(async (req, res) => {
   }
   res.json({ sent, failed, skipped: recent.size });
 }));
+// Tell customers whose orders are past their ready date (once a day at most per order).
+app.post('/api/orders/late/notify', needLogin, needOwner, wrap(async (req, res) => {
+  if (!integrations().whatsapp) throw new InputError('Connect WhatsApp first (More → Connect WhatsApp & payments)');
+  const { start } = istDayRange();
+  const late = await Order.find({ status: 'received', dueDate: { $lt: start }, $or: [{ delayNotifiedAt: null }, { delayNotifiedAt: { $lt: new Date(Date.now() - 20 * 3600000) } }] }).limit(100).lean();
+  let sent = 0, failed = 0;
+  for (const o of late) {
+    const r = await msg.delayed(o);
+    if (r?.ok) { sent++; await Order.updateOne({ _id: o._id }, { $set: { delayNotifiedAt: new Date() } }); } else failed++;
+  }
+  res.json({ sent, failed });
+}));
+
+// ---------- owner setup: connect WhatsApp, Razorpay and SMS from inside the app ----------
+const mask = (k, v) => (!v ? '' : SECRET_KEYS.has(k) ? `••••${String(v).slice(-4)}` : String(v));
+async function setupView(req) {
+  const keys = (await Settings.findById('shop').select('+keys').lean())?.keys || {};
+  return {
+    config: integrations(), otp: otpEnabled(),
+    keys: Object.fromEntries(KEY_NAMES.map((k) => [k, { set: !!keySource(k), source: keySource(k), value: keySource(k) === 'render' ? '(set in Render)' : mask(k, keys[k]) }])),
+    webhookUrl: `${origin(req)}/api/razorpay/webhook`,
+  };
+}
+const KEY_RULES = {
+  WA_TOKEN: /^[A-Za-z0-9_-]{40,600}$/, WA_PHONE_ID: /^\d{6,25}$/, WA_BUSINESS_ID: /^\d{6,25}$/,
+  RAZORPAY_KEY_ID: /^rzp_(test|live)_[A-Za-z0-9]{6,40}$/, RAZORPAY_KEY_SECRET: /^[A-Za-z0-9]{10,60}$/, RAZORPAY_WEBHOOK_SECRET: /^[\x21-\x7e]{12,100}$/,
+  MSG91_AUTH_KEY: /^[A-Za-z0-9]{10,60}$/, MSG91_OTP_TEMPLATE_ID: /^[A-Za-z0-9]{6,40}$/,
+};
+const KEY_LABEL = { WA_TOKEN: 'WhatsApp access token', WA_PHONE_ID: 'Phone number ID', WA_BUSINESS_ID: 'WhatsApp Business Account ID', RAZORPAY_KEY_ID: 'Razorpay Key ID',
+  RAZORPAY_KEY_SECRET: 'Razorpay Key Secret', RAZORPAY_WEBHOOK_SECRET: 'Webhook secret', MSG91_AUTH_KEY: 'MSG91 auth key', MSG91_OTP_TEMPLATE_ID: 'MSG91 OTP template ID' };
+app.get('/api/setup', needLogin, needOwner, wrap(async (req, res) => res.json(await setupView(req))));
+app.patch('/api/setup', needLogin, needOwner, wrap(async (req, res) => {
+  const b = req.body || {};
+  const set = {}, unset = {};
+  for (const k of KEY_NAMES) {
+    if (b[k] === undefined) continue;
+    const v = String(b[k]).trim();
+    if (!v) { unset[`keys.${k}`] = 1; continue; }
+    if (!KEY_RULES[k].test(v)) throw new InputError(`${KEY_LABEL[k]} doesn't look right. Copy it again, without spaces.`);
+    set[`keys.${k}`] = v;
+  }
+  if (b.generateWebhookSecret) set['keys.RAZORPAY_WEBHOOK_SECRET'] = randomBytes(24).toString('base64url');
+  await Settings.updateOne({ _id: 'shop' }, { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) });
+  await loadKeys();
+  const view = await setupView(req);
+  if (b.generateWebhookSecret) view.newWebhookSecret = set['keys.RAZORPAY_WEBHOOK_SECRET']; // shown once so the owner can paste it into Razorpay
+  res.json(view);
+}));
+app.post('/api/setup/whatsapp/test', needLogin, needOwner, wrap(async (req, res) => {
+  if (!integrations().whatsapp) throw new InputError('Save the access token and phone number ID first');
+  const phone = normalizePhone(req.body?.phone);
+  try { await sendTestWhatsApp(phone); } catch (e) { throw new InputError(`Meta said: ${e.message}`); }
+  res.json({ ok: true });
+}));
+app.get('/api/setup/whatsapp/templates', needLogin, needOwner, wrap(async (req, res) => {
+  if (!integrations().templatesManaged) throw new InputError('Save the token and WhatsApp Business Account ID first');
+  try { res.json(await templateStatus()); } catch (e) { throw new InputError(`Meta said: ${e.message}`); }
+}));
+app.post('/api/setup/whatsapp/templates', needLogin, needOwner, wrap(async (req, res) => {
+  if (!integrations().templatesManaged) throw new InputError('Save the token and WhatsApp Business Account ID first');
+  try { res.json(await createTemplates()); } catch (e) { throw new InputError(`Meta said: ${e.message}`); }
+}));
+app.post('/api/setup/razorpay/test', needLogin, needOwner, wrap(async (req, res) => {
+  if (!integrations().payments) throw new InputError('Save the Key ID and Key Secret first');
+  try { res.json(await testRazorpay()); } catch (e) { throw new InputError(`Razorpay said: ${e.message}`); }
+}));
+
 app.get('/api/notices', needLogin, needOwner, wrap(async (req, res) => {
   res.json({ integrations: integrations(), otp: otpEnabled(), recent: await Notice.find().sort({ at: -1 }).limit(30).lean() });
 }));
@@ -1067,6 +1139,7 @@ mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 15000, dbName: process
     await Promise.all([Order.init(), Price.init(), User.init(), Job.init()]);
     await shop();
     await ensureBuiltIns();
+    await loadKeys();
     await seedPrices();
     app.listen(PORT, () => console.log(`Washbae running on port ${PORT}`));
   })
