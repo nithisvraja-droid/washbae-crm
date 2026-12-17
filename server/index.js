@@ -15,8 +15,8 @@ import {
 const PROD = process.env.NODE_ENV === 'production';
 const PORT = process.env.PORT || 3000;
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/washbae';
-const STAFF_PIN = process.env.STAFF_PIN || (PROD ? '' : '1111');
-const OWNER_PIN = process.env.OWNER_PIN || (PROD ? '' : '9999');
+const STAFF_PIN = (process.env.STAFF_PIN || (PROD ? '' : '1111')).trim();
+const OWNER_PIN = (process.env.OWNER_PIN || (PROD ? '' : '9999')).trim();
 const SHOP = {
   name: process.env.SHOP_NAME || 'Washbae',
   phone: process.env.SHOP_PHONE || '',
@@ -83,7 +83,7 @@ app.get('/healthz', (req, res) => res.json({ ok: mongoose.connection.readyState 
 
 // ---------- session ----------
 app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }), (req, res) => {
-  const pin = String(req.body?.pin || '');
+  const pin = String(req.body?.pin || '').trim();
   const role = sameSecret(pin, OWNER_PIN) ? 'owner' : sameSecret(pin, STAFF_PIN) ? 'staff' : null;
   if (!role) return res.status(401).json({ error: 'Wrong PIN' });
   res.cookie('wb', sign(role), COOKIE).json({ role, shop: SHOP.name });

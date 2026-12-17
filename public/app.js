@@ -89,14 +89,19 @@ function login() {
       <p class="kicker">Enter your shop PIN</p>
       <form class="card" id="f">
         <div class="field"><label for="pin">PIN</label><input id="pin" class="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12" required></div>
+        <p id="err" class="mono" style="color:var(--warn);font-size:13px;min-height:1em;margin:0 0 10px"></p>
         <button class="btn primary block">Log in</button>
       </form>
     </div>`;
   $('#pin').focus();
   $('#f').onsubmit = (e) => {
     e.preventDefault();
+    $('#err').textContent = '';
     act(async () => {
-      const r = await api('/api/login', { method: 'POST', body: { pin: $('#pin').value } });
+      const r = await api('/api/login', { method: 'POST', body: { pin: $('#pin').value } }).catch((err) => {
+        $('#err').textContent = err.message;
+        throw err;
+      });
       state.role = r.role;
       location.hash = r.role === 'owner' ? '#/dashboard' : '#/new';
     });
