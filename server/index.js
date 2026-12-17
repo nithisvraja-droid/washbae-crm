@@ -751,7 +751,7 @@ app.get('/tag/:id', wrap(async (req, res) => {
   const tag = (i) => `<div class="tag"><div class="qr">${svg}</div><div class="meta"><b>${e(o.orderNo)}</b><span>${e(o.customerName)}</span>
     <span>${copies > 1 ? `Piece ${i + 1} of ${copies}` : `${pieces} pcs`}</span><span>Ready ${formatDate(o.dueDate)}</span></div></div>`;
   res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tags ${e(o.orderNo)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/tag.css"></head><body>
+<title>Tags ${e(o.orderNo)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/tag.css?v=5"></head><body>
 <div class="bar no-print"><b>${e(o.orderNo)}</b> · ${copies} tag${copies > 1 ? 's' : ''}
 <a href="/tag/${o._id}?copies=${pieces}">One per piece (${pieces})</a><a href="/tag/${o._id}">One tag</a><button id="print">Print</button><a href="/#/order/${o._id}">Back</a></div>
 <div class="sheet">${Array.from({ length: copies }, (_, i) => tag(i)).join('')}</div><script src="/print.js"></script></body></html>`);
@@ -899,7 +899,7 @@ app.get('/b/:token', wrap(async (req, res) => {
 
 function page(s, title, body, refresh = false) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css"></head>
+${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=5"></head>
 <body><main class="bill"><div class="brand"><span>${escapeHtml(s.shopName.toLowerCase())}</span><i>bill</i></div>${body}</main></body></html>`;
 }
 
