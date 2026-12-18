@@ -1166,8 +1166,9 @@ app.get('/app', wrap(async (req, res) => {
   if (req.user) return res.redirect(req.user.role === 'owner' ? '/#/dashboard' : '/#/new');
   if (req.customer) return res.redirect('/my');
   const s = await shop();
-  res.type('html').send(page(s, 'Welcome', `<div class="head"><div class="small">Welcome to</div><h1>${escapeHtml(s.shopName)}</h1>
-    <div class="small">Laundry, dry cleaning and ironing${s.address ? ' · ' + escapeHtml(s.address) : ''}</div></div>
+  res.type('html').send(page(s, 'Welcome', `<div class="welcome"><div class="small">Welcome to</div><h1>${escapeHtml(s.shopName)}</h1>
+    <div class="small">Laundry, dry cleaning and ironing${s.address ? ' · ' + escapeHtml(s.address) : ''}</div>
+    <ul><li>Free pickup from your door</li><li>Track every order live</li><li>Pay by UPI and get receipts on WhatsApp</li></ul></div>
     <a class="btn" href="/book">Book a free pickup</a>
     <a class="btn ghost" href="/my">Track my orders &amp; pay</a>
     <p class="mono small foot" style="margin-top:28px">Work at ${escapeHtml(s.shopName)}? <a href="/#/login">Staff login</a><br>
@@ -1224,7 +1225,7 @@ app.post('/api/my/delete', needCustomer, wrap(async (req, res) => {
 
 function page(s, title, body, refresh = false, label = 'Bill &amp; tracking') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=7"></head>
+${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=8"></head>
 <body><main class="bill"><div class="brand"><span>${escapeHtml(s.shopName)}</span><i>${label}</i></div>${body}</main></body></html>`;
 }
 

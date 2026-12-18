@@ -64,3 +64,9 @@ td small { color: var(--muted); font-size: 12px; }
 .legal li { margin: 4px 0; }
 .legal a, .foot a { color: var(--pink-ink, #be185d); }
 .btn.danger { background: #fff; color: #b91c1c; border-color: #fecaca; box-shadow: none; }
+.welcome { margin: 6px 0 18px; padding: 26px 22px 24px; border-radius: 16px; color: #fff; background: linear-gradient(135deg, #0f172a, #3b0a24); box-shadow: var(--shadow); }
+.welcome .small { color: #cbd5e1; font-size: 13px; }
+.welcome h1 { margin: 4px 0 10px; font-size: 30px; letter-spacing: -0.02em; }
+.welcome ul { margin: 14px 0 0; padding: 0; list-style: none; font-size: 14px; color: #e2e8f0; }
+.welcome li { padding: 5px 0 5px 24px; position: relative; }
+.welcome li::before { content: '✓'; position: absolute; left: 0; color: #f472b6; font-weight: 700; }
