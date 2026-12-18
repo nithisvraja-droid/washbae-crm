@@ -1,0 +1,4 @@
+{
+  "note": "SHA-256 of the Android upload key, written by the Android app build. Play's app-signing key goes in ANDROID_SHA256 on Render.",
+  "fingerprints": ["1C:05:5B:E1:BF:8C:5A:E1:6D:91:D6:9D:06:80:A0:89:4A:11:80:F0:25:73:D4:23:A0:80:F5:4A:4C:FB:D9:66"]
+}
