@@ -34,7 +34,14 @@ const store = {
 };
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
 
+// Bumped on every page change. Data a page asked for after the user has already moved on is
+// dropped, so a slow screen (the dashboard on a busy day) can't draw over the one now open.
+let pageSeq = 0;
+const stale = () => new Promise(() => {});
+
 async function api(path, { method = 'GET', body } = {}) {
+  const seq = pageSeq;
+  const leftPage = () => method === 'GET' && seq !== pageSeq;
   let res;
   try {
     res = await fetch(path, {
@@ -43,11 +50,13 @@ async function api(path, { method = 'GET', body } = {}) {
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
+    if (leftPage()) return stale();
     const err = new Error('No internet connection. Check the Wi-Fi or mobile data.');
     err.offline = true;
     throw err;
   }
   const data = await res.json().catch(() => ({}));
+  if (leftPage()) return stale();
   if (res.status === 401 && !path.startsWith('/api/login')) {
     state.user = null;
     location.hash = '#/login';
@@ -176,6 +185,17 @@ $('#gsearch').onsubmit = (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) && state.user) { e.preventDefault(); $('#gq').focus(); }
 });
+// Light / dark switch (the saved choice is applied early by theme.js).
+function syncThemeBtn() {
+  const dark = window.wbTheme?.get() === 'dark';
+  const b = $('#themebtn');
+  if (!b) return;
+  b.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+  b.title = dark ? 'Light mode' : 'Dark mode';
+}
+$('#themebtn').onclick = () => { window.wbTheme?.toggle(); syncThemeBtn(); };
+syncThemeBtn();
+
 $('#logout').onclick = () => act(async () => {
   if (queue().length && !confirm(`${queue().length} bill(s) on this phone have not synced yet. They stay here and sync after the next login. Log out?`)) return;
   await api('/api/logout', { method: 'POST' });
@@ -186,6 +206,7 @@ $('#logout').onclick = () => act(async () => {
 
 const OWNER_ONLY = ['system', 'dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'cashbook', 'suppliers', 'books', 'reconcile', 'activity'];
 async function route() {
+  pageSeq++;
   const [, page, arg] = location.hash.split('/');
   if (!state.user && page !== 'login') return (location.hash = '#/login');
   if (state.user && (page === 'login' || !page)) return (location.hash = isOwner() ? '#/dashboard' : '#/new');
