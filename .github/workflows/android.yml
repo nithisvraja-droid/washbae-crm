@@ -32,8 +32,10 @@ jobs:
       - name: Check the signing secret is set
         run: |
           if [ -z "$ANDROID_KEY_PASSWORD" ] || [ ${#ANDROID_KEY_PASSWORD} -lt 8 ]; then
-            echo "::error::Add a repository secret named ANDROID_KEY_PASSWORD (at least 8 characters) under Settings > Secrets and variables > Actions, then run this again."
-            exit 1
+            echo "::warning::No ANDROID_KEY_PASSWORD secret yet, so this run only makes a test build. Add the secret (at least 8 characters) under Settings > Secrets and variables > Actions, then run again for the Play Store files."
+            echo "SIGNED=0" >> "$GITHUB_ENV"
+          else
+            echo "SIGNED=1" >> "$GITHUB_ENV"
           fi
 
       - uses: actions/setup-java@v4
@@ -42,6 +44,7 @@ jobs:
           java-version: '17'
 
       - name: Create the upload key (first run only)
+        if: env.SIGNED == '1'
         run: |
           if [ ! -f android/upload-key.p12 ]; then
             keytool -genkeypair -keystore android/upload-key.p12 -storetype PKCS12 -alias upload \
@@ -54,7 +57,7 @@ jobs:
           printf '{\n  "note": "SHA-256 of the Android upload key, written by the Android app build. Play'"'"'s app-signing key goes in ANDROID_SHA256 on Render.",\n  "fingerprints": ["%s"]\n}\n' "$FP" > server/assetlinks.json
 
       - name: Save the new key and verification file to the repo
-        if: env.NEW_KEY == '1'
+        if: env.SIGNED == '1' && env.NEW_KEY == '1'
         run: |
           git config user.name "washbae-build"
           git config user.email "actions@users.noreply.github.com"
@@ -62,7 +65,16 @@ jobs:
           git commit -m "Android: add upload key and site verification fingerprint"
           git push
 
+      - name: Build a test version (no signing secret yet)
+        if: env.SIGNED != '1'
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+          mkdir -p ../out && cp app/build/outputs/apk/debug/app-debug.apk "../out/Washbae-test-build.apk"
+
       - name: Build the app
+        if: env.SIGNED == '1'
         working-directory: android
         env:
           ANDROID_KEYSTORE_FILE: ${{ github.workspace }}/android/upload-key.p12
@@ -71,6 +83,7 @@ jobs:
           ./gradlew --no-daemon bundleRelease assembleRelease
 
       - name: Name the files
+        if: env.SIGNED == '1'
         run: |
           mkdir -p out
           cp android/app/build/outputs/bundle/release/app-release.aab "out/Washbae-v${VERSION_CODE}-playstore.aab"
@@ -84,6 +97,7 @@ jobs:
           retention-days: 90
 
       - name: Summary
+        if: env.SIGNED == '1'
         run: |
           {
             echo "## Washbae Android app, version code ${VERSION_CODE}"
