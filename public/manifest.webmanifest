@@ -4,8 +4,8 @@
   "description": "Washbae CRM: billing, facility, pickups, customers and owner dashboard",
   "start_url": "/#/new",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#ffffff",
+  "background_color": "#12100d",
+  "theme_color": "#1b1814",
   "icons": [
     {
       "src": "/icon-192.png?v=3",

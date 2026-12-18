@@ -1,18 +1,16 @@
 // Applies the saved light/dark choice before the page is drawn, so there is no flash.
-// No saved choice: follow the phone or computer's own setting.
+// Dark is the default; a person who switches to light keeps light on that device.
 (function () {
   var KEY = 'wb-theme';
-  var sys = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function saved() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
   function apply(t) {
-    var mode = t || (sys && sys.matches ? 'dark' : 'light');
+    var mode = t === 'light' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', mode);
     var m = document.querySelector('meta[name="theme-color"]');
     if (m) m.setAttribute('content', mode === 'dark' ? '#1b1814' : '#ffffff');
     return mode;
   }
   apply(saved());
-  if (sys && sys.addEventListener) sys.addEventListener('change', function () { if (!saved()) apply(null); });
   window.wbTheme = {
     get: function () { return document.documentElement.getAttribute('data-theme'); },
     toggle: function () {

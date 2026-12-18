@@ -1,7 +1,7 @@
 // Makes Washbae installable and lets the counter keep billing when the internet drops.
 // Network first: staff always get the newest version when online; the stored copy is used only offline.
 // Live data (API, bill pages, tags) is never stored here; the app keeps offline bills itself.
-const CACHE = 'washbae-shell-v11';
+const CACHE = 'washbae-shell-v12';
 const SHELL = ['/', '/fonts.css', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest'];
 
 // Store the page and the exact versions of the scripts, styles and fonts it uses.
