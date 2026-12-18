@@ -70,3 +70,5 @@ td small { color: var(--muted); font-size: 12px; }
 .welcome ul { margin: 14px 0 0; padding: 0; list-style: none; font-size: 14px; color: #e2e8f0; }
 .welcome li { padding: 5px 0 5px 24px; position: relative; }
 .welcome li::before { content: '✓'; position: absolute; left: 0; color: #f472b6; font-weight: 700; }
+.brand.haslogo::before { display: none; }
+.brand img { width: 34px; height: 34px; object-fit: contain; border-radius: 8px; background: #fff; }

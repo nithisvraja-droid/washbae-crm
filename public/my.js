@@ -94,7 +94,8 @@ async function account() {
   try { d = await api('/api/my'); } catch (x) { if (x.status === 401) return login(); throw x; }
   $('#out').classList.remove('hidden');
   const p = d.profile;
-  if (d.shop.shopName) $('#brand').innerHTML = `${esc(d.shop.shopName)} <b>Account</b>`;
+  if (d.shop.shopName) $('#brand').innerHTML = `${d.shop.logoV ? `<img src="/logo?v=${Number(d.shop.logoV)}" alt="">` : ''}${esc(d.shop.shopName)} <b>Account</b>`;
+  $('#brand').classList.toggle('haslogo', Boolean(d.shop.logoV));
   const active = d.orders.filter((o) => ['received', 'ready'].includes(o.status));
   view.innerHTML = `
     <h1>hi <b class="p">${esc((p.name || 'there').split(' ')[0])}</b></h1>

@@ -6,7 +6,10 @@ for (let i = 0; i < 6; i++) {
   day.add(new Option(i < 2 ? `${label} (${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })})` : label, d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })));
 }
 fetch('/api/public/shop').then((r) => r.json()).then((s) => {
-  if (s.shopName) $('#brand').innerHTML = `${s.shopName.replace(/[<>&]/g, '')} <b>Pickup</b>`;
+  const name = String(s.shopName || 'Washbae').replace(/[<>&"]/g, '');
+  $('#brand').innerHTML = `${s.logoV ? `<img src="/logo?v=${Number(s.logoV)}" alt="">` : ''}${name} <b>Pickup</b>`;
+  $('#brand').classList.toggle('haslogo', Boolean(s.logoV));
+  if (s.hours) $('.kicker').insertAdjacentText('beforeend', ` · Open ${String(s.hours)}`);
 }).catch(() => {});
 
 $('#f').onsubmit = async (e) => {

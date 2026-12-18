@@ -26,10 +26,15 @@ export function writeInvoicePdf(order, shop, out) {
 
   // Header
   doc.rect(0, 0, doc.page.width, 6).fill(PINK);
-  doc.fillColor(INK).font('bold').fontSize(18).text(shop.shopName, L, 24, { width: W * 0.6 });
+  let nameX = L;
+  if (shop.logo) {
+    try { doc.image(shop.logo, L, 22, { fit: [38, 38] }); nameX = L + 46; } catch { /* unreadable image: skip it */ }
+  }
+  doc.fillColor(INK).font('bold').fontSize(18).text(shop.shopName, nameX, 24, { width: W * 0.6 - (nameX - L) });
   doc.font('sans').fontSize(8).fillColor(MUTED);
-  const contact = [shop.address, shop.phone && `Ph: ${shop.phone}`, order.gstin && `GSTIN: ${order.gstin}`].filter(Boolean);
-  if (contact.length) doc.text(contact.join('\n'), L, doc.y + 2, { width: W * 0.6 });
+  const contact = [shop.address, shop.phone && `Ph: ${shop.phone}`, order.gstin && `GSTIN: ${order.gstin}`, shop.hours && `Open ${shop.hours}`].filter(Boolean);
+  if (contact.length) doc.text(contact.join('\n'), nameX, doc.y + 2, { width: W * 0.6 - (nameX - L) });
+  if (shop.logo) doc.y = Math.max(doc.y, 64);
   const headBottom = doc.y;
 
   doc.font('monob').fontSize(9).fillColor(PINK).text(isTax ? 'TAX INVOICE' : 'BILL', L, 26, { width: W, align: 'right' });

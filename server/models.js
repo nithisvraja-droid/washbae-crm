@@ -14,6 +14,12 @@ const userSchema = new Schema(
     canDiscount: { type: Boolean, default: false },
     active: { type: Boolean, default: true },
     builtIn: { type: Boolean, default: false }, // accounts created from OWNER_PIN / STAFF_PIN
+    // Two-step login with an authenticator app (optional, for the owner).
+    totpOn: { type: Boolean, default: false },
+    totpSecret: { type: String, select: false },
+    totpPending: { type: String, select: false }, // during setup, until the first code is confirmed
+    totpLastStep: { type: Number, select: false }, // so a code cannot be used twice
+    backupCodes: { type: [String], select: false }, // SHA-256 of unused backup codes
   },
   { timestamps: true }
 );
@@ -35,6 +41,11 @@ const settingsSchema = new Schema(
     secret: { type: String, select: false }, // signs login cookies; made once, kept in the database
     keys: { type: Schema.Types.Mixed, select: false, default: {} },
     backupKeyHash: { type: String, select: false }, // SHA-256 of the key the nightly backup job uses
+    racks: { labels: { type: [String], default: [] }, perRack: { type: Number, default: 3 } }, // shelf/rack positions for ready orders
+    hours: { type: String, default: '' }, // opening hours shown to customers
+    logo: { type: Buffer, select: false }, // shop logo for bills and customer pages
+    logoType: String,
+    logoAt: Date,
     lastBackupAt: Date,
     // Accounts: where the books start, opening balances, SAC code and the Tally ledger names the CA uses.
     books: {
@@ -67,7 +78,7 @@ const priceSchema = new Schema(
 const who = { id: { type: Schema.Types.ObjectId, ref: 'User' }, name: String };
 
 const itemSchema = new Schema(
-  { code: String, name: String, service: String, unitPaise: Number, qty: Number, linePaise: Number },
+  { code: String, name: String, service: String, unitPaise: Number, qty: Number, linePaise: Number, deliveredQty: { type: Number, default: 0 } },
   { _id: false }
 );
 const paymentSchema = new Schema(

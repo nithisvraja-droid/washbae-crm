@@ -168,3 +168,22 @@ export function whatsappLink(phone10, text) {
 export function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
+
+/** Rack labels: "A1-A10, B1-B5, Hanger" -> A1 … A10, B1 … B5, HANGER */
+export function expandRacks(input) {
+  const out = [];
+  for (const part of String(input).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)) {
+    const m = part.match(/^([A-Z]*)(\d+)\s*-\s*([A-Z]*)(\d+)$/);
+    if (m && (!m[3] || m[3] === m[1])) {
+      const [a, b] = [Number(m[2]), Number(m[4])];
+      if (b < a || b - a > 200) throw new InputError(`Check the rack range ${part}`);
+      for (let i = a; i <= b; i += 1) out.push(`${m[1]}${i}`);
+    } else {
+      if (m) throw new InputError(`A range needs the same letters on both ends (check "${part}")`);
+      if (!/^[A-Z0-9-]{1,10}$/.test(part)) throw new InputError(`Rack names are letters and numbers, up to 10 (check "${part}")`);
+      out.push(part);
+    }
+  }
+  if (out.length > 300) throw new InputError('Up to 300 racks');
+  return [...new Set(out)];
+}

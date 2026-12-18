@@ -12,7 +12,7 @@ import {
   User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, STAGES, nextOrderNo, nextReceiptNo, nextJobNo, getSettings, seedPrices,
 } from './models.js';
 import {
-  InputError, normalizePhone, priceItems, computeTotals, dueDate, istDayRange, istDateRange, istYmd, rupees, formatDate,
+  InputError, expandRacks, normalizePhone, priceItems, computeTotals, dueDate, istDayRange, istDateRange, istYmd, rupees, formatDate,
   billMessage, readyMessage, receiptMessage, reminderMessage, whatsappLink, parseRupees, upiLink, escapeHtml,
   csvRow, paiseToAmount,
 } from './bill.js';
@@ -20,6 +20,7 @@ import { writeInvoicePdf } from './pdf.js';
 import { mountBooks } from './books.js';
 import { gstin as checkGstin } from './accounts.js';
 import { EJSON } from 'bson';
+import { newSecret, verify as verifyTotp, otpauthUrl, newBackupCodes } from './totp.js';
 import {
   config as integrations, otpEnabled, sendWhatsApp, sendOtp, createPaymentLink, fetchPaymentLink, verifyLinkCallback, verifyWebhook,
   setStoredKeys, keySource, KEY_NAMES, SECRET_KEYS, templateStatus, createTemplates, sendTestWhatsApp, testRazorpay,
@@ -177,18 +178,65 @@ const publicShop = (s) => ({
   gstRate: s.gstRate, gstInclusive: s.gstInclusive, billFooter: s.billFooter, machines: s.machines || [],
   autoWhatsApp: s.autoWhatsApp !== false, integrations: integrations(), alertPhones: s.alertPhones || [],
   staging: process.env.APP_ENV === 'staging', // the test copy shows a warning bar
+  hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0,
+  racks: { labels: s.racks?.labels || [], perRack: s.racks?.perRack || 3 },
 });
 app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const pin = String(req.body?.pin || '').trim();
   const u = pin && pin.length <= 20 ? await User.findOne({ pinKey: pinKey(pin), active: true }).lean() : null;
   if (!u) return res.status(401).json({ error: 'Wrong PIN' });
+  if (u.totpOn && process.env.DISABLE_2FA !== '1') {
+    // PIN is right; the authenticator code comes next. The ticket is valid for 5 minutes.
+    const exp = Date.now() + 5 * 60000;
+    return res.json({ need2fa: true, ticket: `${u._id}.${exp}.${hmac(`2fa|${u._id}|${exp}`)}` });
+  }
   res.cookie('wb', sign(u), COOKIE).json({ role: u.role });
+}));
+const sha = (v) => createHash('sha256').update(String(v)).digest('hex');
+app.post('/api/login/2fa', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
+  const [id, exp, sig] = String(req.body?.ticket || '').split('.');
+  if (!id || !exp || Number(exp) < Date.now() || !same(sig || '', hmac(`2fa|${id}|${exp}`)) || !mongoose.isValidObjectId(id)) {
+    return res.status(401).json({ error: 'Took too long. Enter your PIN again.' });
+  }
+  const u = await User.findOne({ _id: id, active: true }).select('+totpSecret +totpLastStep +backupCodes').lean();
+  if (!u?.totpOn) return res.status(401).json({ error: 'Enter your PIN again' });
+  const code = String(req.body?.code || '').trim().toLowerCase();
+  const step = verifyTotp(u.totpSecret, code, { notBefore: u.totpLastStep ?? -1 });
+  if (step !== null) await User.updateOne({ _id: u._id }, { $set: { totpLastStep: step } });
+  else if (/^[0-9a-f]{4}-?[0-9a-f]{4}$/.test(code) && (u.backupCodes || []).includes(sha(code.replace('-', '').replace(/^(.{4})/, '$1-')))) {
+    await User.updateOne({ _id: u._id }, { $pull: { backupCodes: sha(code.replace('-', '').replace(/^(.{4})/, '$1-')) } });
+  } else return res.status(401).json({ error: 'Wrong code. Use the 6-digit code from your authenticator app.' });
+  res.cookie('wb', sign(u), COOKIE).json({ role: u.role });
+}));
+// Set up, confirm and turn off two-step login for yourself.
+app.post('/api/2fa/setup', needLogin, wrap(async (req, res) => {
+  if (req.user.role !== 'owner') throw new InputError('Two-step login is for the owner account');
+  const secret = newSecret();
+  await User.updateOne({ _id: req.user._id }, { $set: { totpPending: secret } });
+  const url = otpauthUrl(secret, req.user.name, (await shop()).shopName || 'Washbae');
+  res.json({ secret, qr: await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }) });
+}));
+app.post('/api/2fa/enable', needLogin, wrap(async (req, res) => {
+  const u = await User.findById(req.user._id).select('+totpPending').lean();
+  if (!u?.totpPending) throw new InputError('Start the setup again');
+  const step = verifyTotp(u.totpPending, req.body?.code);
+  if (step === null) throw new InputError('That code is not right. Check the phone time is automatic and try the newest code.');
+  const codes = newBackupCodes();
+  await User.updateOne({ _id: u._id }, { $set: { totpOn: true, totpSecret: u.totpPending, totpLastStep: step, backupCodes: codes.map(sha) }, $unset: { totpPending: 1 } });
+  res.json({ backupCodes: codes });
+}));
+app.post('/api/2fa/disable', needLogin, wrap(async (req, res) => {
+  const u = await User.findById(req.user._id).select('+totpSecret +totpLastStep').lean();
+  if (!u?.totpOn) return res.json({ ok: true });
+  if (verifyTotp(u.totpSecret, req.body?.code, { notBefore: u.totpLastStep ?? -1 }) === null) throw new InputError('Wrong code');
+  await User.updateOne({ _id: u._id }, { $set: { totpOn: false }, $unset: { totpSecret: 1, totpLastStep: 1, backupCodes: 1, totpPending: 1 } });
+  res.json({ ok: true });
 }));
 app.post('/api/logout', (req, res) => res.clearCookie('wb', COOKIE).json({ ok: true }));
 app.get('/api/session', wrap(async (req, res) => {
   const u = req.user;
   res.json({
-    user: u ? { id: u._id, name: u.name, role: u.role, canDiscount: u.role === 'owner' || u.canDiscount } : null,
+    user: u ? { id: u._id, name: u.name, role: u.role, canDiscount: u.role === 'owner' || u.canDiscount, twoStep: Boolean(u.totpOn) } : null,
     role: u?.role || null,
     shop: publicShop(await shop()),
   });
@@ -230,9 +278,36 @@ app.patch('/api/settings', needLogin, needOwner, wrap(async (req, res) => {
     if (list.length > 20) throw new InputError('Up to 20 machines');
     set.machines = [...new Set(list)];
   }
+  if (b.hours !== undefined) set.hours = text(b.hours, 120, 'opening hours');
+  if (b.racks !== undefined) set['racks.labels'] = expandRacks(b.racks);
+  if (b.perRack !== undefined) {
+    const n = Number(b.perRack);
+    if (!Number.isInteger(n) || n < 1 || n > 50) throw new InputError('Orders per rack should be 1 to 50');
+    set['racks.perRack'] = n;
+  }
   await Settings.updateOne({ _id: 'shop' }, { $set: set });
   shopCache = null;
   res.json(publicShop(await shop()));
+}));
+// Shop logo: a small PNG or JPEG (the app shrinks it before upload).
+app.post('/api/settings/logo', needLogin, needOwner, wrap(async (req, res) => {
+  const m = String(req.body?.image || '').match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=]+)$/);
+  if (!m) throw new InputError('Choose a PNG or JPG image');
+  const buf = Buffer.from(m[2], 'base64');
+  if (buf.length > 200 * 1024) throw new InputError('The logo is too big (keep it under 200 KB)');
+  await Settings.updateOne({ _id: 'shop' }, { $set: { logo: buf, logoType: m[1], logoAt: new Date() } });
+  shopCache = null;
+  res.json(publicShop(await shop()));
+}));
+app.delete('/api/settings/logo', needLogin, needOwner, wrap(async (req, res) => {
+  await Settings.updateOne({ _id: 'shop' }, { $unset: { logo: 1, logoType: 1, logoAt: 1 } });
+  shopCache = null;
+  res.json(publicShop(await shop()));
+}));
+app.get('/logo', wrap(async (req, res) => {
+  const s = await Settings.findById('shop').select('+logo logoType logoAt').lean();
+  if (!s?.logo) return res.status(404).end();
+  res.set({ 'Content-Type': s.logoType || 'image/png', 'Cache-Control': 'public, max-age=86400' }).send(Buffer.from(s.logo.buffer || s.logo));
 }));
 
 // ---------- staff (owner manages) ----------
@@ -488,6 +563,60 @@ app.post('/api/orders/:id/status', needLogin, wrap(async (req, res) => {
   }
   later(() => (status === 'ready' ? msg.ready(req, o) : msg.feedback(req, o)));
   res.json(view(o, req));
+}));
+
+// Racks: where ready orders wait. Suggests the emptiest rack, filling them in order.
+app.get('/api/racks', needLogin, wrap(async (req, res) => {
+  const s = await shop();
+  const labels = s.racks?.labels || [];
+  const per = s.racks?.perRack || 3;
+  const waiting = await Order.find({ status: 'ready', shelf: { $nin: [null, ''] } }).select('orderNo customerName shelf createdAt').sort({ createdAt: 1 }).lean();
+  const by = new Map(labels.map((l) => [l, []]));
+  const other = [];
+  for (const o of waiting) (by.get(o.shelf) || other).push({ _id: o._id, orderNo: o.orderNo, customerName: o.customerName, shelf: o.shelf });
+  const racks = labels.map((l) => ({ label: l, orders: by.get(l) }));
+  const free = racks.filter((r) => r.orders.length < per);
+  const least = free.reduce((m, r) => Math.min(m, r.orders.length), Infinity);
+  res.json({ perRack: per, racks, other, next: free.find((r) => r.orders.length === least)?.label || null });
+}));
+// Scanner: a bill QR holds the customer link; staff need the order behind it.
+app.get('/api/orders/by-token/:token', needLogin, wrap(async (req, res) => {
+  const o = await findByToken(String(req.params.token));
+  if (!o) throw new InputError('No bill for that code');
+  res.json({ _id: o._id, orderNo: o.orderNo });
+}));
+// Hand over part of an order (some pieces now, the rest later). The order completes when every piece is handed over.
+app.post('/api/orders/:id/handover', needLogin, wrap(async (req, res) => {
+  const o = await Order.findOne({ _id: oid(req.params.id), status: { $in: ['received', 'ready'] } }).lean();
+  if (!o) throw new InputError('Only orders not yet delivered can be handed over');
+  const want = Array.isArray(req.body?.items) ? req.body.items : [];
+  const inc = {};
+  const said = [];
+  for (const { i, qty } of want) {
+    const it = o.items[Number(i)];
+    const n = Number(qty);
+    if (!it || !Number.isInteger(n) || n <= 0) continue;
+    const left = it.qty - (it.deliveredQty || 0);
+    if (n > left) throw new InputError(`Only ${left} ${it.name} left to hand over`);
+    inc[`items.${Number(i)}.deliveredQty`] = n;
+    said.push(`${n} x ${it.name}`);
+  }
+  if (!said.length) throw new InputError('Choose what is being handed over');
+  const all = o.items.every((it, i) => (it.deliveredQty || 0) + (inc[`items.${i}.deliveredQty`] || 0) >= it.qty);
+  const upd = await Order.findOneAndUpdate(
+    { _id: o._id, status: { $in: ['received', 'ready'] }, ...Object.fromEntries(o.items.map((it, i) => [`items.${i}.deliveredQty`, it.deliveredQty ? it.deliveredQty : { $in: [0, null] }])) },
+    { $inc: inc, $push: { history: { status: 'partial', at: new Date(), by: me(req), note: `Handed over ${said.join(', ')}` } } },
+    { new: true, lean: true }
+  );
+  if (!upd) throw new InputError('Someone else just changed this order. Open it again.');
+  if (all) {
+    const done = await setStatus(o._id, 'delivered', me(req), 'All pieces handed over');
+    await Job.updateMany({ order: o._id, type: 'delivery', status: { $in: ['open', 'assigned'] } },
+      { $set: { status: 'done' }, $push: { history: { status: 'done', by: me(req), note: 'Order delivered' } } });
+    if (done) later(() => msg.feedback(req, done));
+    return res.json(view(done || upd, req));
+  }
+  res.json(view(upd, req));
 }));
 
 // Facility: move an order through the stations. Reaching the shelf marks it ready.
@@ -955,7 +1084,7 @@ app.post('/api/public/book', rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, sta
 }));
 app.get('/api/public/shop', wrap(async (req, res) => {
   const s = await shop();
-  res.json({ shopName: s.shopName, phone: s.phone, address: s.address, otp: otpEnabled(), payments: integrations().payments });
+  res.json({ shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0, otp: otpEnabled(), payments: integrations().payments });
 }));
 
 // ---------- printable QR tag ----------
@@ -1039,7 +1168,7 @@ app.get('/api/my', needCustomer, wrap(async (req, res) => {
   const duePaise = orders.filter((o) => o.status !== 'cancelled').reduce((n, o) => n + o.balancePaise, 0);
   res.json({
     profile: { phone, name: c?.name || orders[0]?.customerName || '', addresses: c?.addresses || [], promos: c?.promos !== false },
-    shop: { shopName: s.shopName, phone: s.phone, address: s.address },
+    shop: { shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0 },
     duePaise, payAll: s.upiId && duePaise > 0 ? upiLink(s.upiId, s.shopName, duePaise, 'Dues') : null,
     orders: orders.map(({ token, payments, items, ...o }) => ({ ...o, pieces: items.reduce((n, i) => n + i.qty, 0), billUrl: `/b/${token}` })),
     payments: orders.flatMap((o) => (o.payments || []).map((p) => ({ orderNo: o.orderNo, receiptNo: p.receiptNo, amountPaise: p.amountPaise, mode: p.mode, at: p.at })))
@@ -1148,7 +1277,8 @@ app.get('/b/:token/pdf', wrap(async (req, res) => {
   const o = await findByToken(String(req.params.token));
   if (!o) return res.status(404).send('Bill not found');
   res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${o.orderNo}.pdf"`, 'Cache-Control': 'no-store' });
-  writeInvoicePdf({ ...o, grossPaise: o.grossPaise ?? o.totalPaise }, await shop(), res);
+  const lg = await Settings.findById('shop').select('+logo logoType').lean();
+  writeInvoicePdf({ ...o, grossPaise: o.grossPaise ?? o.totalPaise }, { ...(await shop()), logo: lg?.logo ? Buffer.from(lg.logo.buffer || lg.logo) : null }, res);
 }));
 // ---------- online payments (Razorpay payment links) ----------
 // Records a gateway payment once, however many times Razorpay or the customer's browser reports it.
@@ -1212,6 +1342,9 @@ app.get('/b/:token', wrap(async (req, res) => {
     ['Ready', ['ready', 'delivered'].includes(o.status), o.status === 'ready' && o.shelf ? `Shelf ${o.shelf}` : ''],
   ];
   if (delivery) steps.push(['Out for delivery', o.status === 'delivered' || delivery.status === 'assigned', delivery.assignedTo?.name && o.status !== 'delivered' ? `with ${delivery.assignedTo.name}` : '']);
+  const handed = o.items.reduce((n, i) => n + Math.min(i.qty, i.deliveredQty || 0), 0);
+  const pcs = o.items.reduce((n, i) => n + i.qty, 0);
+  if (handed > 0 && o.status !== 'delivered') steps.push(['Partly collected', true, `${handed} of ${pcs} pieces`]);
   steps.push([delivery ? 'Delivered' : 'Collected', o.status === 'delivered', '']);
   const track = o.status === 'cancelled' ? '<p class="cancel">This order was cancelled.</p>'
     : `<ol class="track">${steps.map(([label, done, extra]) => `<li class="${done ? 'done' : ''}">${label}${extra ? ` <small>· ${e(extra)}</small>` : ''}</li>`).join('')}</ol>`;
@@ -1329,7 +1462,7 @@ app.post('/api/my/delete', needCustomer, wrap(async (req, res) => {
 function page(s, title, body, refresh = false, label = 'Bill &amp; tracking') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 ${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=8"></head>
-<body><main class="bill"><div class="brand"><span>${escapeHtml(s.shopName)}</span><i>${label}</i></div>${body}</main></body></html>`;
+<body><main class="bill"><div class="brand${s.logoAt ? ' haslogo' : ''}">${s.logoAt ? `<img src="/logo?v=${new Date(s.logoAt).getTime()}" alt="">` : ''}<span>${escapeHtml(s.shopName)}</span><i>${label}</i></div>${body}${s.hours ? `<p class="mono small foot">Open ${escapeHtml(s.hours)}</p>` : ''}</main></body></html>`;
 }
 
 // Code and pages are re-checked on every load (cheap 304s), so phones always get the newest version; fonts and icons are cached.

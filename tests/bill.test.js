@@ -140,3 +140,12 @@ test('istDateRange and istYmd agree', () => {
   assert.equal(istYmd(new Date('2026-12-16T19:00:00Z')), '2026-12-17');
   assert.throws(() => istDateRange('17-12-2026'), InputError);
 });
+
+test('expandRacks turns ranges into rack labels', async () => {
+  const { expandRacks } = await import('../server/bill.js');
+  assert.deepEqual(expandRacks('A1-A3, b1-b2, Hanger, A2'), ['A1', 'A2', 'A3', 'B1', 'B2', 'HANGER']);
+  assert.deepEqual(expandRacks('1-3'), ['1', '2', '3']);
+  assert.deepEqual(expandRacks(''), []);
+  assert.throws(() => expandRacks('A5-A1'), InputError);
+  assert.throws(() => expandRacks('A1-B3'), InputError);
+});

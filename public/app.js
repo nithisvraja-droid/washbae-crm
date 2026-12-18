@@ -47,7 +47,7 @@ async function api(path, { method = 'GET', body } = {}) {
     throw err;
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== '/api/login') {
+  if (res.status === 401 && !path.startsWith('/api/login')) {
     state.user = null;
     location.hash = '#/login';
     throw new Error('Please log in again');
@@ -160,7 +160,7 @@ async function route() {
   if (!isOwner() && OWNER_ONLY.includes(page)) return (location.hash = '#/new');
   shell();
   window.scrollTo(0, 0);
-  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system };
+  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system, racks };
   try { await (pages[page] || newBill)(); } catch (e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
@@ -182,7 +182,26 @@ function login() {
     e.preventDefault();
     $('#err').textContent = '';
     act(async () => {
-      await api('/api/login', { method: 'POST', body: { pin: $('#pin').value } }).catch((err) => { $('#err').textContent = err.message; throw err; });
+      const r = await api('/api/login', { method: 'POST', body: { pin: $('#pin').value } }).catch((err) => { $('#err').textContent = err.message; throw err; });
+      if (r.need2fa) return twoStepLogin(r.ticket);
+      await loadSession();
+      location.hash = isOwner() ? '#/dashboard' : '#/new';
+    });
+  };
+}
+// Second step: the 6-digit code from the authenticator app (or a backup code).
+function twoStepLogin(ticket) {
+  $('#f').innerHTML = `
+    <div class="field"><label for="otp">6-digit code from your authenticator app</label><input id="otp" class="pin" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="9" required></div>
+    <p class="mono muted" style="font-size:12px;margin:-4px 0 10px">Lost your phone? Type one of your backup codes instead.</p>
+    <p id="err" class="mono" style="color:var(--warn);font-size:13px;min-height:1em;margin:0 0 10px"></p>
+    <button class="btn primary block">Continue</button>`;
+  $('#otp').focus();
+  $('#f').onsubmit = (e) => {
+    e.preventDefault();
+    $('#err').textContent = '';
+    act(async () => {
+      await api('/api/login/2fa', { method: 'POST', body: { ticket, code: $('#otp').value } }).catch((err) => { $('#err').textContent = err.message; throw err; });
       await loadSession();
       location.hash = isOwner() ? '#/dashboard' : '#/new';
     });
@@ -337,7 +356,7 @@ async function orders() {
   view.innerHTML = `
     <h1>all <b>orders</b></h1>
     <p class="kicker">Search by name, phone or order number</p>
-    <input id="q" type="search" placeholder="Search…" value="${esc(s.q)}">
+    <div class="row" style="gap:8px"><input id="q" type="search" placeholder="Search…" value="${esc(s.q)}"><button class="btn black" id="scanO" type="button" style="flex:none">Scan tag</button></div>
     <div class="chips" id="views" style="margin:12px 0">
       ${[['active', 'In shop'], ['ready', 'Ready'], ['unpaid', 'Unpaid'], ['delivered', 'Delivered'], ['cancelled', 'Cancelled'], ['all', 'All']]
         .map(([k, t]) => `<button type="button" data-v="${k}" class="${s.view === k ? 'on' : ''}">${t}</button>`).join('')}
@@ -345,6 +364,7 @@ async function orders() {
     <div class="list" id="list"><p class="empty">Loading…</p></div>`;
   let t;
   $('#q').oninput = (e) => { s.q = e.target.value; clearTimeout(t); t = setTimeout(drawList, 250); };
+  $('#scanO').onclick = scanner;
   $('#views').onclick = (e) => {
     const v = e.target.dataset.v;
     if (!v) return;
@@ -371,7 +391,7 @@ async function drawList() {
 
 // ---------- one order ----------
 const historyText = (h) => {
-  const what = h.status === 'received' ? 'Order received'
+  const what = h.status === 'received' ? 'Order received' : h.status === 'partial' ? 'Part handed over'
     : ['washing', 'drycleaning', 'ironing', 'packing'].includes(h.status) ? `Moved to ${STAGE_NAME[h.status]}`
       : `Marked ${(STATUS[h.status] || h.status).toLowerCase()}`;
   return `${what}${h.note ? ` (${h.note})` : ''}${h.by?.name ? ` · ${h.by.name}` : ''}`;
@@ -401,7 +421,7 @@ async function order(oid) {
         <div class="mono muted" style="font-size:12px;margin-top:4px">${fmtTime(o.createdAt)}${o.createdBy?.name ? ` · by ${esc(o.createdBy.name)}` : ''}<br>
           <span class="due ${late ? 'late' : ''}">${late ? 'Late, was due' : 'Ready by'} ${fmtDate(o.dueDate)}</span>${o.shelf && o.status === 'ready' ? ` · <b>Shelf ${esc(o.shelf)}</b>` : ''}</div></div>
         <span class="pill ${o.status}">${STATUS[o.status]}</span></div>
-      <table class="lines" style="margin-top:12px">${o.items.map((i) => `<tr><td>${esc(i.name)}<br><small>${i.qty} × ${rupees(i.unitPaise)}</small></td><td class="r">${rupees(i.linePaise)}</td></tr>`).join('')}</table>
+      <table class="lines" style="margin-top:12px">${o.items.map((i) => `<tr><td>${esc(i.name)}<br><small>${i.qty} × ${rupees(i.unitPaise)}${i.deliveredQty && o.status !== 'delivered' ? ` · <b>${i.deliveredQty} of ${i.qty} handed over</b>` : ''}</small></td><td class="r">${rupees(i.linePaise)}</td></tr>`).join('')}</table>
       ${o.discountPaise ? `<div class="kv"><span>Discount</span><span>− ${rupees(o.discountPaise)}</span></div>` : ''}
       ${o.gstPaise ? `<div class="kv"><span>Taxable</span><span>${rupees(o.taxablePaise)}</span></div><div class="kv"><span>CGST + SGST (${o.gstRate}%)</span><span>${rupees(o.gstPaise)}</span></div>` : ''}
       <div class="kv big"><span>Total</span><b>${rupees(o.totalPaise)}</b></div>
@@ -437,7 +457,11 @@ async function order(oid) {
     <h2>Status</h2>
     <div class="actions" style="margin-top:0">
       ${o.status === 'received' ? '<button class="btn primary block" id="ready">Mark ready (skip stations)</button>' : ''}
-      <button class="btn block" id="deliver">Mark delivered</button>
+      <button class="btn block" id="deliver">Mark delivered (all pieces)</button>
+      ${o.items.reduce((n, i) => n + i.qty, 0) > 1 ? `<button class="btn block" id="partial" type="button">Hand over some pieces now</button>
+      <div class="card hidden" id="partForm" style="margin-top:4px"><p class="mono muted" style="margin:0 0 8px;font-size:13px">How many of each is the customer taking now?</p>
+        ${o.items.map((i, k) => { const left = i.qty - (i.deliveredQty || 0); return left > 0 ? `<div class="kv"><span>${esc(i.name)}<br><small class="muted">${left} left</small></span><span><input type="number" min="0" max="${left}" value="0" data-hand="${k}" style="width:80px"></span></div>` : ''; }).join('')}
+        <button class="btn primary block" id="partGo" type="button" style="margin-top:10px">Hand over</button></div>` : ''}
       ${delivery ? `<p class="mono muted" style="font-size:12px;margin:4px 0 0">Delivery ${esc(delivery.jobNo)} ${delivery.assignedTo?.name ? `with ${esc(delivery.assignedTo.name)}` : 'not assigned yet'} · <a href="#/tasks">Tasks</a></p>`
         : `<button class="btn block" id="schedule">Schedule home delivery</button>
       <div class="card hidden" id="delForm" style="margin-top:4px">
@@ -475,7 +499,12 @@ async function order(oid) {
   }));
   $$('[data-stage]').forEach((btn) => (btn.onclick = () => {
     const stage = btn.dataset.stage;
-    if (stage === 'shelf') { $('#shelfRow').classList.remove('hidden'); $('#shelf').focus(); return; }
+    if (stage === 'shelf') {
+      $('#shelfRow').classList.remove('hidden');
+      $('#shelf').focus();
+      if ((state.shop.racks?.labels || []).length) api('/api/racks').then((r) => { if (r.next && !$('#shelf').value) { $('#shelf').value = r.next; $('#shelf').select(); toast(`Suggested rack ${r.next}`); } }).catch(() => {});
+      return;
+    }
     act(async () => {
       const machine = ['washing', 'drycleaning'].includes(stage) ? ($('#machine')?.value || '') : '';
       if (machine) state.lastMachine = machine;
@@ -491,6 +520,14 @@ async function order(oid) {
   $('#ready') && ($('#ready').onclick = () => act(async () => {
     await api(`/api/orders/${o._id}/status`, { method: 'POST', body: { status: 'ready' } });
     await reload('ready');
+  }));
+  $('#partial') && ($('#partial').onclick = () => $('#partForm').classList.toggle('hidden'));
+  $('#partGo') && ($('#partGo').onclick = () => act(async () => {
+    const items = $$('[data-hand]').map((x) => ({ i: Number(x.dataset.hand), qty: Number(x.value) })).filter((x) => x.qty > 0);
+    if (!items.length) throw new Error('Enter how many pieces are handed over');
+    const r = await api(`/api/orders/${o._id}/handover`, { method: 'POST', body: { items } });
+    toast(r.status === 'delivered' ? 'All pieces handed over · order delivered' : 'Handed over · rest still with the shop');
+    await reload();
   }));
   $('#deliver') && ($('#deliver').onclick = () => act(async () => {
     if (o.balancePaise > 0 && !confirm(`${rupees(o.balancePaise)} is still unpaid. Mark delivered anyway?`)) return;
@@ -618,7 +655,7 @@ async function facility() {
   const inCol = (k) => rows.filter((o) => (o.stage || 'received') === k && (!mine || String(o.worker?.id) === String(state.user.id)));
   view.innerHTML = `
     <h1>facility <b class="p">board</b></h1>
-    <p class="kicker">Scan an order's QR tag with the camera to move it</p>
+    <p class="kicker">Scan an order's QR tag to open it and move it · <a href="#/racks">Rack board</a></p>
     ${isOwner() ? '' : seg('fmine', [['all', 'All orders'], ['mine', 'My orders']], mine ? 'mine' : 'all')}
     <div class="tiles" style="margin-bottom:6px">${cols.map(([k, t]) => `<div class="tile"><div class="k">${t}</div><div class="v">${inCol(k).length}</div></div>`).join('')}</div>
     ${cols.map(([k, t]) => {
@@ -1074,8 +1111,12 @@ async function settings() {
       <p class="mono muted" style="font-size:11px;margin:-6px 0 12px">These numbers get a WhatsApp alert for every new pickup booking, bill and online payment.</p>
       <div class="field"><label for="smach">Machines (comma separated, for usage tracking)</label><input id="smach" type="text" maxlength="400" placeholder="Washer 1, Washer 2, Dry clean machine" value="${esc((s.machines || []).join(', '))}"></div>
       <div class="field"><label for="sfoot">Bill footer</label><input id="sfoot" type="text" maxlength="200" value="${esc(s.billFooter)}"></div>
+      <div class="row"><div class="field"><label for="sracks">Racks for ready orders</label><input id="sracks" type="text" maxlength="400" placeholder="A1-A20, B1-B20" value="${esc(compactRacks(s.racks?.labels || []))}"></div>
+        <div class="field" style="max-width:140px"><label for="sper">Orders per rack</label><input id="sper" type="number" min="1" max="50" value="${s.racks?.perRack || 3}"></div></div>
       <button class="btn primary block">Save settings</button>
     </form>
+    ${brandCard(s)}
+    ${twoStepCard()}
     <h2>Automation &amp; payments</h2>
     <div class="card" id="integ"><p class="mono muted" style="margin:0;font-size:13px">Checking…</p></div>
     <h2>Customer links</h2>
@@ -1086,12 +1127,15 @@ async function settings() {
     </div>`;
   $('#copyBook').onclick = () => act(async () => { await navigator.clipboard.writeText(bookUrl); toast('Link copied'); });
   drawIntegrations(s);
+  wireBrand();
+  wireTwoStep();
   $('#f').onsubmit = (e) => {
     e.preventDefault();
     act(async () => {
       state.shop = await api('/api/settings', { method: 'PATCH', body: {
         shopName: $('#sname').value, address: $('#saddr').value, phone: $('#sphone').value, upiId: $('#supi').value,
         gstin: $('#sgstin').value, gstRate: Number($('#srate').value), gstInclusive: $('#sincl').value === '1', billFooter: $('#sfoot').value, machines: $('#smach').value, alertPhones: $('#salert').value,
+        racks: $('#sracks').value, perRack: Number($('#sper').value),
       } });
       state.prices = null;
       toast('Settings saved');
@@ -1139,7 +1183,7 @@ function installCard() {
 
 function more() {
   const items = isOwner()
-    ? [['setup', 'Connect WhatsApp & payments', 'Automatic messages, login codes, online payments'], ['facility', 'Facility board', 'Orders by station: washing, ironing, packing'], ['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'],
+    ? [['setup', 'Connect WhatsApp & payments', 'Automatic messages, login codes, online payments'], ['facility', 'Facility board', 'Orders by station: washing, ironing, packing'], ['racks', 'Rack board', 'Which order is on which rack, next free rack'], ['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'],
       ['analytics', 'Week & month analytics', 'Trends, services, staff performance, machines, ratings'],
       ['customers', 'Customers', 'Customer list, history, WhatsApp offers'],
       ['reports', 'Reports & exports', 'Daily collections, staff cash, Tally CSV'], ['prices', 'Price list', 'Prices and ready-by days'],
@@ -1147,7 +1191,7 @@ function more() {
       ['suppliers', 'Suppliers', 'Who you buy from and what you owe'], ['stock', 'Stock', 'Detergent, covers, hangers and other supplies'],
       ['books', 'Books, GST & Tally', 'Profit & loss, GST returns, Tally export'],
       ['staff', 'Staff', 'Add staff, PINs, discount permission'], ['settings', 'Shop settings', 'GST, UPI, bill details, booking link'], ['system', 'System health', 'Backups, storage, problems']]
-    : [['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'], ['facility', 'Facility board', 'Orders by station'],
+    : [['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'], ['facility', 'Facility board', 'Orders by station'], ['racks', 'Rack board', 'Which order is on which rack'],
       ['expenses', 'Expenses', 'Record petty cash spent for the shop'], ['stock', 'Stock', 'Record supplies used']];
   view.innerHTML = `
     <h1>more <b class="p">tools</b></h1>
@@ -1651,7 +1695,7 @@ const printPrefs = () => ({ width: 58, method: 'system', auto: false, qr: true, 
 function receiptFromOrder(o) {
   const s = state.shop;
   return {
-    shop: s.shopName || 'Washbae', head: [s.address, s.phone && `Ph: ${s.phone}`, o.gstin && `GSTIN: ${o.gstin}`].filter(Boolean),
+    shop: s.shopName || 'Washbae', head: [s.address, s.phone && `Ph: ${s.phone}`, o.gstin && `GSTIN: ${o.gstin}`, s.hours && `Open ${s.hours}`].filter(Boolean),
     title: o.gstPaise > 0 ? 'TAX INVOICE' : 'BILL', no: o.orderNo, date: o.createdAt,
     customer: o.customerName, phone: o.customerPhone, custGstin: o.customerGstin,
     items: o.items.map((i) => ({ name: i.name, qty: i.qty, unitPaise: i.unitPaise, linePaise: i.linePaise })),
@@ -1845,6 +1889,176 @@ function reportError(message, where) {
 }
 window.addEventListener('error', (e) => reportError(e.message, `${(e.filename || '').split('/').pop()}:${e.lineno}`));
 window.addEventListener('unhandledrejection', (e) => { if (!e.reason?.offline) reportError(e.reason?.message || e.reason, 'promise'); });
+
+// ---------- QR scanner: garment tags and bill QR codes open the order ----------
+let jsqrLoad;
+const loadJsQR = () => (jsqrLoad ||= new Promise((ok, bad) => {
+  const s = Object.assign(document.createElement('script'), { src: '/vendor/jsQR.js', onload: () => ok(window.jsQR), onerror: bad });
+  document.head.append(s);
+}));
+async function openScanned(raw) {
+  const t = String(raw || '').trim();
+  const order = t.match(/#\/order\/([a-f0-9]{24})/i);
+  if (order) return (location.hash = `#/order/${order[1]}`);
+  const bill = t.match(/\/b\/([A-Za-z0-9_-]{10,})/);
+  if (bill) { const r = await api(`/api/orders/by-token/${bill[1]}`); return (location.hash = `#/order/${r._id}`); }
+  const no = t.match(/WB-\d+/i);
+  if (no) {
+    const rows = await api(`/api/orders?view=all&q=${encodeURIComponent(no[0].toUpperCase())}`);
+    const hit = rows.find((o) => o.orderNo === no[0].toUpperCase());
+    if (hit) return (location.hash = `#/order/${hit._id}`);
+  }
+  throw new Error('That QR code is not a Washbae tag or bill');
+}
+async function scanner() {
+  const box = Object.assign(document.createElement('div'), { className: 'scanner' });
+  box.innerHTML = `<video playsinline muted></video><div class="frame"></div>
+    <div class="bar"><p>Point the camera at a garment tag or bill QR</p>
+      <form id="scanType"><input id="scanNo" type="text" placeholder="or type the bill number, e.g. WB-0142" autocapitalize="characters"><button class="btn primary" type="submit">Open</button></form>
+      <button class="btn ghost block" id="scanClose" type="button">Close</button></div>`;
+  document.body.append(box);
+  const video = $('video', box);
+  let stream;
+  let done = false;
+  const close = () => { done = true; stream?.getTracks().forEach((t) => t.stop()); box.remove(); };
+  $('#scanClose', box).onclick = close;
+  const found = (text) => {
+    if (done) return;
+    done = true;
+    navigator.vibrate?.(60);
+    stream?.getTracks().forEach((t) => t.stop());
+    box.remove();
+    act(() => openScanned(text));
+  };
+  $('#scanType', box).onsubmit = (e) => { e.preventDefault(); const v = $('#scanNo', box).value.trim(); if (v) found(v); };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  } catch {
+    $('.bar p', box).textContent = 'Camera not available. Allow camera access, or type the bill number.';
+    return;
+  }
+  video.srcObject = stream;
+  await video.play().catch(() => {});
+  let detect;
+  if ('BarcodeDetector' in window) {
+    try {
+      const d = new window.BarcodeDetector({ formats: ['qr_code'] });
+      detect = async () => (await d.detect(video))[0]?.rawValue;
+    } catch { detect = null; }
+  }
+  if (!detect) {
+    const jsQR = await loadJsQR().catch(() => null);
+    if (!jsQR) { $('.bar p', box).textContent = 'Scanner could not load. Type the bill number instead.'; return; }
+    const c = document.createElement('canvas');
+    const g = c.getContext('2d', { willReadFrequently: true });
+    detect = async () => {
+      const w = video.videoWidth, h = video.videoHeight;
+      if (!w) return null;
+      const scale = Math.min(1, 640 / w);
+      c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+      g.drawImage(video, 0, 0, c.width, c.height);
+      return jsQR(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { inversionAttempts: 'dontInvert' })?.data;
+    };
+  }
+  const loop = async () => {
+    if (done) return;
+    try { const v = await detect(); if (v) return found(v); } catch { /* keep trying */ }
+    setTimeout(loop, 180);
+  };
+  loop();
+}
+
+// ---------- racks: where ready orders wait ----------
+function compactRacks(labels) {
+  const out = [];
+  let i = 0;
+  while (i < labels.length) {
+    const m = labels[i].match(/^([A-Z]*)(\d+)$/);
+    let j = i;
+    if (m) while (j + 1 < labels.length && labels[j + 1] === `${m[1]}${Number(labels[j].match(/\d+$/)[0]) + 1}`) j += 1;
+    out.push(j > i ? `${labels[i]}-${labels[j]}` : labels[i]);
+    i = j + 1;
+  }
+  return out.join(', ');
+}
+async function racks() {
+  const r = await api('/api/racks');
+  const full = r.racks.filter((x) => x.orders.length >= r.perRack).length;
+  view.innerHTML = `
+    <h1>Rack <b class="p">board</b></h1>
+    <p class="kicker">${r.racks.length ? `${r.racks.length} racks · ${r.perRack} orders each · ${full} full${r.next ? ` · next free: <b>${esc(r.next)}</b>` : ''}` : 'No racks set up yet'}</p>
+    ${r.racks.length ? '' : `<div class="card"><p class="mono" style="margin:0;font-size:13px">${isOwner() ? 'Add your rack names in <a href="#/settings">Settings</a> (for example <b>A1-A20, B1-B20</b>). Washbae then suggests a free rack every time an order is put on the shelf.' : 'Ask the owner to set up rack names in Settings.'}</p></div>`}
+    <div class="racks">${r.racks.map((x) => `<div class="rk ${x.orders.length >= r.perRack ? 'full' : x.orders.length ? 'some' : ''}"><b>${esc(x.label)}</b><span>${x.orders.length}/${r.perRack}</span>
+      ${x.orders.map((o) => `<a href="#/order/${o._id}">${esc(o.orderNo)} · ${esc(o.customerName.split(' ')[0])}</a>`).join('')}</div>`).join('')}</div>
+    ${r.other.length ? `<h2>On shelves not in the list</h2><div class="list">${r.other.map((o) => `<a class="o" href="#/order/${o._id}"><div class="l1"><b>${esc(o.orderNo)}</b><span class="mono">${esc(o.shelf)}</span></div><div class="l2"><span>${esc(o.customerName)}</span></div></a>`).join('')}</div>` : ''}`;
+}
+
+// ---------- owner: two-step login ----------
+function twoStepCard() {
+  return `<h2>Two-step login</h2>
+    <div class="card" id="tfa">${state.user.twoStep
+    ? `<p class="mono" style="margin:0 0 10px;font-size:13px"><b style="color:#15803d">On.</b> Logging in as ${esc(state.user.name)} needs your PIN and the 6-digit code from your authenticator app.</p><button class="btn ghost block" id="tfaOff" type="button">Turn off</button>`
+    : `<p class="mono" style="margin:0 0 10px;font-size:13px">Protect the owner login: after the PIN, Washbae asks for a 6-digit code from an app like Google Authenticator on your phone. Anyone who learns your PIN still cannot get in.</p><button class="btn black block" id="tfaOn" type="button">Set up two-step login</button>`}</div>`;
+}
+function wireTwoStep() {
+  $('#tfaOn') && ($('#tfaOn').onclick = () => act(async () => {
+    const r = await api('/api/2fa/setup', { method: 'POST' });
+    $('#tfa').innerHTML = `<ol style="margin:0 0 12px;padding-left:20px;font-size:14px;line-height:1.7"><li>Install <b>Google Authenticator</b> (or any authenticator app) on your phone.</li><li>Tap <b>+</b> › <b>Scan a QR code</b> and scan this:</li></ol>
+      <div class="qrbox">${r.qr}</div><p class="mono muted" style="font-size:12px;margin:8px 0;word-break:break-all">Can't scan? Enter this key: <b>${esc(r.secret.replace(/(.{4})/g, '$1 ').trim())}</b></p>
+      <div class="field"><label for="tfaCode">3. Type the 6-digit code it shows</label><input id="tfaCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></div>
+      <button class="btn primary block" id="tfaConfirm" type="button">Turn on</button>`;
+    $('#tfaConfirm').onclick = () => act(async () => {
+      const { backupCodes } = await api('/api/2fa/enable', { method: 'POST', body: { code: $('#tfaCode').value } });
+      state.user.twoStep = true;
+      $('#tfa').innerHTML = `<p style="margin:0 0 8px"><b style="color:#15803d">Two-step login is on.</b></p><p class="mono" style="font-size:13px;margin:0 0 8px">Write down these backup codes and keep them safe. Each works once if you lose your phone:</p>
+        <div class="codes">${backupCodes.map((c) => `<code>${esc(c)}</code>`).join('')}</div><p class="mono muted" style="font-size:12px;margin:8px 0 0">They will not be shown again.</p>`;
+    });
+  }));
+  $('#tfaOff') && ($('#tfaOff').onclick = () => act(async () => {
+    const code = prompt('Enter the 6-digit code from your authenticator app to turn two-step login off');
+    if (!code) return;
+    await api('/api/2fa/disable', { method: 'POST', body: { code } });
+    state.user.twoStep = false;
+    toast('Two-step login turned off');
+    settings();
+  }));
+}
+
+// ---------- owner: logo ----------
+function shrinkImage(file, max = 256) {
+  return new Promise((ok, bad) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      ok(c.toDataURL('image/png'));
+    };
+    img.onerror = () => bad(new Error('That file is not an image'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+function brandCard(s) {
+  return `<h2>Logo &amp; opening hours</h2>
+    <div class="card">
+      <div class="logorow">${s.logoV ? `<img src="/logo?v=${s.logoV}" alt="Shop logo">` : '<div class="nologo">No logo</div>'}
+        <div><label for="slogo">Shop logo (shown on bills and customer pages)</label><input type="file" id="slogo" accept="image/png,image/jpeg">${s.logoV ? '<button class="link" id="dellogo" type="button">Remove logo</button>' : ''}</div></div>
+      <div class="field" style="margin-top:12px"><label for="shours">Opening hours</label><input id="shours" type="text" maxlength="120" placeholder="Mon–Sat 8 am – 9 pm, Sun 9 am – 1 pm" value="${esc(s.hours || '')}"></div>
+      <button class="btn block" id="saveHours" type="button">Save hours</button>
+    </div>`;
+}
+function wireBrand() {
+  $('#slogo').onchange = (e) => act(async () => {
+    const f = e.target.files[0];
+    if (!f) return;
+    state.shop = await api('/api/settings/logo', { method: 'POST', body: { image: await shrinkImage(f) } });
+    toast('Logo saved');
+    settings();
+  });
+  $('#dellogo') && ($('#dellogo').onclick = () => act(async () => { state.shop = await api('/api/settings/logo', { method: 'DELETE' }); settings(); }));
+  $('#saveHours').onclick = () => act(async () => { state.shop = await api('/api/settings', { method: 'PATCH', body: { hours: $('#shours').value } }); toast('Hours saved'); });
+}
 
 // ---------- start ----------
 async function loadSession() {
