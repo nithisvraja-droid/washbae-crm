@@ -8,20 +8,27 @@
   <meta name="apple-mobile-web-app-title" content="Washbae">
   <title>Washbae</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/icon-192.png">
-  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png?v=3">
+  <link rel="icon" href="/favicon.ico?v=3" sizes="any">
+  <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=3">
   <link rel="preload" href="/fonts/archivo-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/space-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/fonts.css">
-  <link rel="stylesheet" href="/app.css?v=19">
+  <link rel="stylesheet" href="/app.css?v=20">
 </head>
 <body>
   <header class="top hidden" id="top">
     <a class="brand" href="#/new"><img class="wordmark" src="/brand/washbae-wordmark.png" alt="Washbae"><b>CRM</b></a>
-    <div class="who"><span class="chip" id="role"></span><button class="link" id="logout">Log out</button></div>
+    <form class="gsearch" id="gsearch" role="search" autocomplete="off"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="gq" type="search" placeholder="Search bills, customers or phone numbers" aria-label="Search bills, customers or phone numbers"><kbd>/</kbd></form>
+    <div class="who">
+      <span class="today" id="today"></span>
+      <a class="btn primary sm newb" href="#/new">+ New bill</a>
+      <a class="bell" id="bell" href="#/dashboard" aria-label="Things that need attention"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 20a2 2 0 0 0 4 0"/></svg><i id="bellN" class="hidden"></i></a>
+      <span class="chip" id="role"></span><button class="link" id="logout">Log out</button>
+    </div>
   </header>
   <main id="view"><p class="empty">Loading…</p></main>
   <nav class="nav hidden" id="nav"></nav>
-  <script type="module" src="/app.js?v=18"></script>
+  <script type="module" src="/app.js?v=19"></script>
 </body>
 </html>

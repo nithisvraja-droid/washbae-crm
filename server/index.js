@@ -1907,7 +1907,7 @@ const brandMark = (s) => (s.logoAt ? `<img class="wordmark" src="/logo?v=${new D
   : isWashbae(s) ? `<img class="wordmark" src="/brand/washbae-wordmark.png" alt="${escapeHtml(s.shopName)}">` : `<span>${escapeHtml(s.shopName)}</span>`);
 function page(s, title, body, refresh = false, label = 'Bill &amp; tracking') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refresh ? '<script src="/live.js" defer></script>' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=11"></head>
+${refresh ? '<script src="/live.js" defer></script>' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png?v=3"><link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=3"><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=11"></head>
 <body><main class="bill"><div class="brand">${brandMark(s)}<i>${label}</i></div>${body}${s.hours ? `<p class="mono small foot">Open ${escapeHtml(s.hours)}</p>` : ''}</main></body></html>`;
 }
 

@@ -141,13 +141,40 @@ function shell() {
       '#Shop', ['expenses', 'Expenses', 'x'], ['stock', 'Stock', 'x'], ['issues', 'Customer issues', 'x'], ['more', 'More', 'm']];
   const phoneKeys = menu.filter((m) => Array.isArray(m) && m[2] !== 'x').map((m) => m[0]);
   const phoneCur = phoneKeys.includes(cur) ? cur : 'more';
-  $('#nav').innerHTML = menu.map((m) => {
-    if (typeof m === 'string') return `<div class="sect">${m.slice(1)}</div>`;
-    const [k, t, where] = m;
-    const on = where === 'x' ? cur === k : where === 'm' ? phoneCur === k : (cur === k);
-    return `<a href="#/${k}" class="${on ? 'on' : ''} ${where === 'x' ? 'x' : where === 'm' ? 'm' : ''}">${ICON[k] || ''}<span>${t}</span></a>`;
-  }).join('');
+  const initials = $('#role').dataset.initials;
+  $('#nav').innerHTML = `<a class="sbrand" href="#/${isOwner() ? 'dashboard' : 'new'}"><img src="${logoSrc() === '/brand/washbae-wordmark.png' ? '/brand/washbae-wordmark-light.png' : logoSrc() || '/brand/washbae-wordmark-light.png'}" alt="${esc(state.shop.shopName || 'Washbae')}"></a>
+    <div class="sshop"><b>${esc(state.shop.shopName || 'Washbae')}</b><span>${esc((state.shop.address || '').split(',').slice(-3, -1).join(',').trim() || 'Laundry & dry clean')}</span></div>`
+    + menu.map((m) => {
+      if (typeof m === 'string') return `<div class="sect">${m.slice(1)}</div>`;
+      const [k, t, where] = m;
+      const on = where === 'x' ? cur === k : where === 'm' ? phoneCur === k : (cur === k);
+      return `<a href="#/${k}" class="${on ? 'on' : ''} ${where === 'x' ? 'x' : where === 'm' ? 'm' : ''}">${ICON[k] || ''}<span>${t}</span></a>`;
+    }).join('')
+    + `<div class="sfoot"><span class="av">${esc(initials)}</span><span><b>${esc(state.user.name)}</b><small>${isOwner() ? 'Owner' : 'Staff'}${state.user.twoStep ? ' · 2-step on' : ''}</small></span></div>`;
+  $('#bell').classList.toggle('hidden', !isOwner());
+  $('#today').textContent = new Date().toLocaleDateString('en-IN', { ...IST, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  if (isOwner() && !state.bellAt || Date.now() - (state.bellAt || 0) > 120000) {
+    state.bellAt = Date.now();
+    if (isOwner()) api('/api/dashboard').then((d) => {
+      const n = (d.latePickups?.length || 0) + (d.uncollected?.length || 0) + (d.openIssues || 0) + (d.overdue?.length || 0);
+      $('#bellN').textContent = n > 99 ? '99+' : String(n);
+      $('#bellN').classList.toggle('hidden', !n);
+    }).catch(() => {});
+  }
 }
+// Search from anywhere: bill number, customer name or phone. Press / to jump to it.
+$('#gsearch').onsubmit = (e) => {
+  e.preventDefault();
+  const q = $('#gq').value.trim();
+  if (!q) return;
+  state.list.q = q;
+  state.list.view = 'all';
+  $('#gq').blur();
+  if (location.hash === '#/orders') orders(); else location.hash = '#/orders';
+};
+document.addEventListener('keydown', (e) => {
+  if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) && state.user) { e.preventDefault(); $('#gq').focus(); }
+});
 $('#logout').onclick = () => act(async () => {
   if (queue().length && !confirm(`${queue().length} bill(s) on this phone have not synced yet. They stay here and sync after the next login. Log out?`)) return;
   await api('/api/logout', { method: 'POST' });
@@ -172,16 +199,23 @@ window.addEventListener('hashchange', route);
 // ---------- login ----------
 function login() {
   view.innerHTML = `
+    <div class="loginwrap"><section class="loginbrand">
+      <img src="/brand/washbae-logo-light.png" alt="Washbae" class="lbl">
+      <div><p class="lt">Shop management for ${esc(state.shop.shopName || 'Washbae')}</p>
+      <ul><li>Counter billing with GST, receipts and WhatsApp bills</li><li>Facility stations, racks, pickups and deliveries</li><li>Payments, refunds, cash book and Tally export</li><li>Activity log of every change</li></ul></div>
+      <small>${esc(state.shop.address || '')}</small>
+    </section>
     <div class="login">
       ${logoSrc() ? `<img class="loginlogo" src="${logoSrc() === '/brand/washbae-wordmark.png' ? '/brand/washbae-logo.png' : logoSrc()}" alt="${esc(state.shop.shopName || 'Washbae')}">` : ''}
-      <h1>Welcome to <b class="p">${esc(state.shop.shopName || 'Washbae')}</b></h1>
-      <p class="kicker">Enter your PIN</p>
+      <h1>Sign in</h1>
+      <p class="kicker">Enter your PIN to open the shop system</p>
       <form class="card" id="f">
         <div class="field"><label for="pin">PIN</label><input id="pin" class="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="20" required></div>
         <p id="err" class="mono" style="color:var(--warn);font-size:13px;min-height:1em;margin:0 0 10px"></p>
         <button class="btn primary block">Log in</button>
       </form>
-    </div>`;
+      <p class="mono muted" style="font-size:12px;text-align:center;margin:16px 0 0">Staff and owner login · each PIN is personal</p>
+    </div></div>`;
   $('#pin').focus();
   $('#f').onsubmit = (e) => {
     e.preventDefault();
@@ -224,24 +258,24 @@ async function newBill(arg) {
   if (job && !d.phone) Object.assign(d, { name: job.customerName, phone: job.customerPhone, address: job.address });
   const canDisc = state.user.canDiscount;
   view.innerHTML = `
-    <h1>quick <b class="p">bill</b></h1>
-    <p class="kicker">${job ? `Pickup ${esc(job.jobNo)} · billing at the door` : `New order · ${fmtDate(Date.now())}`}</p>
-    <div class="card">
+    <div class="phead"><div><h1>New bill</h1><p class="kicker">${job ? `Pickup ${esc(job.jobNo)} · billing at the door` : `Counter billing · ${fmtDate(Date.now())}`}</p></div></div>
+    <div class="pos"><div class="pos-main">
+    <div class="card"><div class="ctitle">Customer</div>
       <div class="field"><label for="cphone">Mobile number</label><input id="cphone" type="tel" inputmode="numeric" maxlength="14" placeholder="98429 27474" value="${esc(d.phone)}"></div>
       <div class="field" style="margin:0"><label for="cname">Customer name</label><input id="cname" type="text" autocomplete="off" maxlength="60" value="${esc(d.name)}"></div>
       ${state.shop.gstRate > 0 ? `<div class="field" style="margin:12px 0 0"><label for="cgstin">Customer GSTIN <span class="muted">(business customers only)</span></label><input id="cgstin" type="text" maxlength="15" autocapitalize="characters" placeholder="33ABCDE1234F1Z5" value="${esc(d.gstin || '')}"></div>` : ''}
       <p class="mono muted" id="known" style="font-size:12px;margin:8px 0 0"></p>
     </div>
-    <h2>Items</h2>
-    <div class="chips" id="groups"></div>
-    <div class="items" id="items" style="margin-top:10px"></div>
-    <h2>Garment check</h2>
-    <div class="card">
+    <div class="card"><div class="ctitle">Items</div>
+    <div class="chips tabs" id="groups"></div>
+    <div class="items" id="items" style="margin-top:12px"></div></div>
+    <div class="card"><div class="ctitle">Garment check</div>
       <div class="field"><label for="gnotes">Notes (stains, damage, missing buttons, colour bleed)</label><input id="gnotes" type="text" maxlength="300" placeholder="e.g. Blue shirt: ink stain on pocket" value="${esc(d.notes)}"></div>
       <label class="mini"><input id="gver" type="checkbox" ${d.verified ? 'checked' : ''}> Pieces counted and checked with the customer</label>
     </div>
-    <h2>Payment now <span class="muted">(optional)</span></h2>
-    <div class="card">
+    </div><aside class="pos-side">
+    <div class="card"><div class="ctitle">Bill summary</div><div id="cart" class="cart"></div></div>
+    <div class="card"><div class="ctitle">Payment now <span class="muted">(optional)</span></div>
       <div class="row">
         <div><label for="adv">Advance ₹</label><input id="adv" type="text" inputmode="decimal" placeholder="0" value="${esc(d.adv)}"></div>
         ${canDisc ? `<div><label for="disc">Discount ₹</label><input id="disc" type="text" inputmode="decimal" placeholder="0" value="${esc(d.discount)}"></div>` : ''}
@@ -251,7 +285,8 @@ async function newBill(arg) {
     <div class="sum"><div class="in">
       <div class="tot"><span id="cnt"></span><b id="total"></b></div>
       <button class="btn primary" id="save">Save bill</button>
-    </div></div>`;
+    </div></div>
+    </aside></div>`;
 
   $('#cname').oninput = (e) => (d.name = e.target.value);
   $('#cgstin') && ($('#cgstin').oninput = (e) => (d.gstin = e.target.value.toUpperCase()));
@@ -317,6 +352,12 @@ function drawItems(groups) {
   const disc = Math.round(Number(state.draft.discount || 0) * 100) || 0;
   const t = totals(gross, Math.min(disc, gross));
   $('#cnt').textContent = `${n} item${n === 1 ? '' : 's'}${t.gst ? ` · GST ${rupees(t.gst)}` : ''}`;
+  if ($('#cart')) {
+    const lines = state.prices.filter((p) => state.cart.get(p._id));
+    $('#cart').innerHTML = lines.length ? `<table class="lines">${lines.map((p) => `<tr><td>${esc(p.name)}<br><small>${esc(p.group)} · ${state.cart.get(p._id)} × ${rupees(p.pricePaise)}</small></td><td class="r">${rupees(state.cart.get(p._id) * p.pricePaise)}</td></tr>`).join('')}</table>
+      <div class="kv"><span>Items</span><span>${rupees(gross)}</span></div>${disc ? `<div class="kv"><span>Discount</span><span>− ${rupees(Math.min(disc, gross))}</span></div>` : ''}${t.gst ? `<div class="kv"><span>GST${state.shop.gstInclusive !== false ? ' (included)' : ''}</span><span>${rupees(t.gst)}</span></div>` : ''}`
+      : '<p class="muted" style="margin:0;font-size:13px">Tap + on an item to add it to the bill.</p>';
+  }
   $('#total').textContent = rupees(t.total);
   $('#save').disabled = n === 0;
 }
@@ -359,13 +400,13 @@ async function saveBill() {
 async function orders() {
   const s = state.list;
   view.innerHTML = `
-    <h1>all <b>orders</b></h1>
-    <p class="kicker">Search by name, phone or order number</p>
-    <div class="row" style="gap:8px"><input id="q" type="search" placeholder="Search…" value="${esc(s.q)}"><button class="btn black" id="scanO" type="button" style="flex:none">Scan tag</button></div>
-    <div class="chips" id="views" style="margin:12px 0">
+    <div class="phead"><div><h1>Orders</h1><p class="kicker">Every bill, where it is and what is still due</p></div>
+      <div class="pact"><button class="btn" id="scanO" type="button">Scan tag</button><a class="btn primary" href="#/new">+ New bill</a></div></div>
+    <div class="toolbar"><input id="q" type="search" placeholder="Search by name, phone or bill number" value="${esc(s.q)}">
+    <div class="chips tabs" id="views">
       ${[['active', 'In shop'], ['ready', 'Ready'], ['unpaid', 'Unpaid'], ['delivered', 'Delivered'], ['cancelled', 'Cancelled'], ['all', 'All']]
         .map(([k, t]) => `<button type="button" data-v="${k}" class="${s.view === k ? 'on' : ''}">${t}</button>`).join('')}
-    </div>
+    </div></div>
     <div class="list" id="list"><p class="empty">Loading…</p></div>`;
   let t;
   $('#q').oninput = (e) => { s.q = e.target.value; clearTimeout(t); t = setTimeout(drawList, 250); };
@@ -388,10 +429,37 @@ const orderCard = (o) => {
       <span class="due ${late ? 'late' : ''}">${['delivered', 'cancelled'].includes(o.status) ? '' : (late ? 'Late · ' : 'By ') + fmtDate(o.dueDate)}</span></div>
   </a>`;
 };
+const wide = () => matchMedia('(min-width: 1100px)').matches;
+const orderRow = (o) => {
+  const late = o.status === 'received' && new Date(o.dueDate).getTime() < todayStart();
+  const stage = o.status === 'received' ? (STAGE_NAME[o.stage] || 'Received') : o.status === 'ready' ? (o.shelf ? `Shelf ${esc(o.shelf)}` : 'On shelf') : '';
+  return `<tr data-href="#/order/${o._id}" tabindex="0">
+    <td><a class="no" href="#/order/${o._id}">${esc(o.orderNo)}</a></td>
+    <td><b class="nm">${esc(o.customerName)}</b><small class="muted">${esc(o.customerPhone || '')}</small></td>
+    <td class="muted">${fmtDate(o.createdAt)}</td>
+    <td class="r">${pieces(o)}</td>
+    <td class="r">${rupees(o.totalPaise)}</td>
+    <td class="r">${o.balancePaise > 0 && o.status !== 'cancelled' ? `<b class="bal">${rupees(o.balancePaise)}</b>` : '<span class="muted">Paid</span>'}</td>
+    <td>${stage}</td>
+    <td class="${late ? 'due late' : 'muted'}">${['delivered', 'cancelled'].includes(o.status) ? '—' : (late ? 'Late · ' : '') + fmtDate(o.dueDate)}</td>
+    <td><span class="pill ${o.status}">${STATUS[o.status]}</span></td>
+  </tr>`;
+};
 async function drawList() {
   const { view: v, q } = state.list;
   const rows = await api(`/api/orders?view=${v}&q=${encodeURIComponent(q)}`);
-  $('#list').innerHTML = rows.map(orderCard).join('') || '<p class="empty">No orders here yet.</p>';
+  $('#list').classList.toggle('tablemode', wide() && rows.length > 0);
+  if (!rows.length) { $('#list').innerHTML = '<p class="empty">No orders here yet.</p>'; return; }
+  if (wide()) {
+    const due = rows.filter((o) => o.status !== 'cancelled').reduce((n, o) => n + Math.max(0, o.balancePaise), 0);
+    $('#list').innerHTML = `<div class="card flush"><div class="tblbar"><span><b>${rows.length}</b> order${rows.length === 1 ? '' : 's'}${rows.length === 100 ? ' (latest 100)' : ''}</span><span>Due on these: <b class="bal">${rupees(due)}</b></span></div>
+      <table class="tbl data"><thead><tr><th>Bill</th><th>Customer</th><th>Billed</th><th class="r">Pcs</th><th class="r">Total</th><th class="r">Balance</th><th>Where</th><th>Ready by</th><th>Status</th></tr></thead>
+      <tbody>${rows.map(orderRow).join('')}</tbody></table></div>`;
+    $$('#list tr[data-href]').forEach((tr) => {
+      tr.onclick = (e) => { if (!e.target.closest('a')) location.hash = tr.dataset.href; };
+      tr.onkeydown = (e) => { if (e.key === 'Enter') location.hash = tr.dataset.href; };
+    });
+  } else $('#list').innerHTML = rows.map(orderCard).join('');
 }
 
 // ---------- one order ----------
@@ -421,6 +489,7 @@ async function order(oid) {
   const stageIdx = STAGES.findIndex(([k]) => k === o.stage);
   view.innerHTML = `
     ${b && banners[b] ? `<div class="card dark" style="margin-bottom:14px"><b style="font-size:20px">${banners[b][0]}</b><p class="mono" style="color:#bdbdc4;font-size:12px;margin:6px 0 12px">${banners[b][1]}</p>${banners[b][2]}</div>` : ''}
+    <div class="ogrid"><div class="omain">
     <div class="card">
       <div class="ohead"><div><div class="no">${esc(o.orderNo)}</div>
         <div style="margin-top:4px"><b>${esc(o.customerName)}</b> · <a class="mono" href="tel:+91${esc(o.customerPhone)}">${esc(o.customerPhone)}</a></div>
@@ -442,6 +511,7 @@ async function order(oid) {
         <div class="row"><button class="btn" id="copy">Copy link</button><a class="btn" href="${esc(o.billUrl)}" target="_blank" rel="noopener">Tracking page</a></div>
       </div>
     </div>
+    </div><div class="oside">
     ${o.status === 'received' ? `
     <h2>Facility · now ${STAGE_NAME[o.stage]}</h2>
     <div class="card">
@@ -483,6 +553,7 @@ async function order(oid) {
         <div><label for="rfm">How</label><select id="rfm"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option>${o.payments.some((p) => p.mode === 'online') ? '<option value="online">Back to their online payment</option>' : ''}</select></div></div>
       <div class="field" style="margin-top:10px"><label for="rfr">Reason</label><input id="rfr" type="text" maxlength="200" placeholder="e.g. stain not removed, order cancelled"></div>
       <button class="btn black block" id="rfGo" type="button">Give refund</button></details>` : ''}
+    </div><div class="omain2">
     ${o.refunds?.length ? `<h2>Refunds</h2><div class="card">${o.refunds.map((r) => `<div class="kv"><span>${esc(r.refundNo)} · ${fmtTime(r.at)} · ${r.mode.toUpperCase()}${r.by?.name ? ` · ${esc(r.by.name)}` : ''}<br><small class="muted">${esc(r.reason || '')}</small></span><span>−${rupees(r.amountPaise)}</span></div>`).join('')}</div>` : ''}
     ${o.payments.length ? `<h2>Payments</h2><div class="card">${o.payments.map((p) => `<div class="kv"><span>${esc(p.receiptNo || '')} · ${fmtTime(p.at)} · ${p.mode.toUpperCase()}${p.by?.name ? ` · ${esc(p.by.name)}` : ''}</span><span>${rupees(p.amountPaise)}</span></div>`).join('')}
       ${o.waReceipt ? `<a class="link" href="${esc(o.waReceipt)}" target="_blank" rel="noopener">Send last receipt on WhatsApp</a>` : ''}</div>` : ''}
@@ -492,7 +563,7 @@ async function order(oid) {
         .concat(o.payments.map((p) => ({ at: p.at, t: `Paid ${rupees(p.amountPaise)} by ${p.mode.toUpperCase()}${p.by?.name ? ` · ${p.by.name}` : ''}` })))
         .sort((a, c) => new Date(a.at) - new Date(c.at))
         .map((e) => `<li>${fmtTime(e.at)} · ${esc(e.t)}</li>`).join('')}
-    </ul></div>`;
+    </ul></div></div></div>`;
 
   const reload = (type) => { state.banner = type ? { id: o._id, type } : null; return order(o._id); };
   $('#copy').onclick = () => act(async () => { await navigator.clipboard.writeText(o.billUrl); toast('Link copied'); });
@@ -762,8 +833,9 @@ async function dashboard() {
   const stageCols = [['received', 'Received'], ['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['drying', 'Drying'], ['ironing', 'Ironing'], ['packing', 'Packing']];
   const maxStage = Math.max(1, ...Object.values(d.stages || {}));
   view.innerHTML = `
-    <h1>Today at <b class="p">${esc(state.shop.shopName || 'Washbae')}</b></h1>
-    <p class="kicker">${fmtDate(Date.now())} · <a href="#/reports">daily report</a> · <a href="#/analytics">week &amp; month</a></p>
+    <div class="phead"><div><h1>Dashboard</h1><p class="kicker">Today, ${fmtDate(Date.now())} · ${esc(state.shop.shopName || 'Washbae')}</p></div>
+      <div class="pact"><a class="btn" href="#/reports">Daily report</a><a class="btn" href="#/analytics">Analytics</a><a class="btn primary" href="#/new">+ New bill</a></div></div>
+    <div class="dashtop">
     <div class="card dark hero">
       <div class="k">Billed today</div>
       <div class="v"><b>${rupees(d.today.billedPaise)}</b></div>
@@ -778,7 +850,8 @@ async function dashboard() {
       <a class="tile" href="#/tasks" style="text-decoration:none"><div class="k">Open deliveries</div><div class="v">${d.jobs?.delivery || 0}</div></a>
       <div class="tile"><div class="k">Due today</div><div class="v">${d.dueToday}</div></div>
       <div class="tile"><div class="k">Late</div><div class="v" style="color:${d.overdue.length ? 'var(--warn)' : 'inherit'}">${d.overdue.length}</div></div>
-    </div>
+    </div></div>
+    <div class="dgrid"><div>
     ${d.latePickups?.length || d.uncollected?.length || d.openIssues ? `<h2>Needs attention</h2><div class="card attn">
       ${d.openIssues ? `<a class="kv" href="#/issues"><span><b>${d.openIssues} customer issue${d.openIssues === 1 ? '' : 's'} open</b></span><span>→</span></a>` : ''}
       ${(d.latePickups || []).map((j) => `<a class="kv" href="#/tasks"><span><b>Pickup ${esc(j.jobNo)} waiting ${Math.round((Date.now() - new Date(j.createdAt)) / 3600000)} h</b><br><small class="muted">${esc(j.customerName)} · ${esc(j.slot || '')}${j.assignedTo?.name ? ` · ${esc(j.assignedTo.name)}` : ' · nobody assigned'}</small></span><span class="pill cancelled">Late</span></a>`).join('')}
@@ -790,6 +863,7 @@ async function dashboard() {
       : '<p class="mono muted" style="margin:0;font-size:13px">No payments yet today.</p>'}</div>
     <h2>In the facility now · <a href="#/facility">board</a></h2>
     <div class="card">${stageCols.map(([k, t]) => `<div class="hbar"><span>${t}</span><i style="width:${((d.stages?.[k] || 0) / maxStage) * 100}%"></i><b>${d.stages?.[k] || 0}</b></div>`).join('')}</div>
+    </div><div>
     <h2>Last 7 days billed</h2>
     <div class="card"><div class="bars">${days.map((day, i) => {
       const w = byDay[day];
@@ -797,7 +871,8 @@ async function dashboard() {
       return `<div class="${i === 6 ? 'today' : ''}" title="${label}: ${w ? rupees(w.paise) : '₹0'}"><i style="height:${w ? Math.max(3, (w.paise / max) * 100) : 0}%"></i><span>${label}</span></div>`;
     }).join('')}</div></div>
     ${d.overdue.length ? `<h2>Late orders</h2>${state.shop.integrations?.whatsapp ? '<button class="btn block" id="lateMsg" style="margin-bottom:10px">Message late customers on WhatsApp</button>' : ''}<div class="list">${d.overdue.map((o) => `
-      <a class="o" href="#/order/${o._id}"><div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${esc(o.customerName)}</span><span class="due late">Due ${fmtDate(o.dueDate)}</span></div></a>`).join('')}</div>` : ''}`;
+      <a class="o" href="#/order/${o._id}"><div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${esc(o.customerName)}</span><span class="due late">Due ${fmtDate(o.dueDate)}</span></div></a>`).join('')}</div>` : ''}
+    </div></div>`;
   $$('[data-view]').forEach((a) => (a.onclick = () => (state.list.view = a.dataset.view)));
   $('#lateMsg') && ($('#lateMsg').onclick = () => act(async () => {
     if (!confirm('Send a "taking a little longer" WhatsApp message to every customer with a late order?')) return;
