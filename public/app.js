@@ -153,6 +153,8 @@ function shell() {
     }).join('')
     + `<div class="sfoot"><span class="av">${esc(initials)}</span><span><b>${esc(state.user.name)}</b><small>${isOwner() ? 'Owner' : 'Staff'}${state.user.twoStep ? ' · 2-step on' : ''}</small></span></div>`;
   $('#bell').classList.toggle('hidden', !isOwner());
+  const tb = $('#top .brand img');
+  if (tb && /washbae-wordmark/.test(tb.getAttribute('src') || '')) tb.src = '/brand/washbae-wordmark-light.png';
   $('#today').textContent = new Date().toLocaleDateString('en-IN', { ...IST, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
   if (isOwner() && !state.bellAt || Date.now() - (state.bellAt || 0) > 120000) {
     state.bellAt = Date.now();
@@ -402,7 +404,7 @@ async function orders() {
   const s = state.list;
   view.innerHTML = `
     <div class="phead"><div><h1>Orders</h1><p class="kicker">Every bill, where it is and what is still due</p></div>
-      <div class="pact"><button class="btn" id="scanO" type="button">Scan tag</button><a class="btn primary" href="#/new">+ New bill</a></div></div>
+      <div class="pact"><button class="btn" id="scanO" type="button">Scan tag</button></div></div>
     <div class="toolbar"><input id="q" type="search" placeholder="Search by name, phone or bill number" value="${esc(s.q)}">
     <div class="chips tabs" id="views">
       ${[['active', 'In shop'], ['ready', 'Ready'], ['unpaid', 'Unpaid'], ['delivered', 'Delivered'], ['cancelled', 'Cancelled'], ['all', 'All']]
@@ -829,52 +831,95 @@ async function dashboard() {
   const d = await api('/api/dashboard');
   const days = [...Array(7)].map((_, i) => new Date(todayStart() - (6 - i) * 86400000 + 330 * 60000).toISOString().slice(0, 10));
   const byDay = Object.fromEntries(d.week.map((w) => [w._id, w]));
-  const max = Math.max(1, ...d.week.map((w) => w.paise));
+  const series = days.map((day) => ({ day, paise: byDay[day]?.paise || 0, count: byDay[day]?.count || 0 }));
   const collected = d.collected.cashPaise + d.collected.upiPaise + (d.collected.cardPaise || 0);
-  const stageCols = [['received', 'Received'], ['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['drying', 'Drying'], ['ironing', 'Ironing'], ['packing', 'Packing']];
-  const maxStage = Math.max(1, ...Object.values(d.stages || {}));
+  const yesterday = series[5].paise;
+  const delta = yesterday ? Math.round(((d.today.billedPaise - yesterday) / yesterday) * 100) : null;
+  const inProcess = Object.values(d.stages || {}).reduce((a, b) => a + b, 0);
+  const pipe = [['received', 'Received'], ['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['drying', 'Drying'], ['ironing', 'Ironing'], ['packing', 'Packing']]
+    .map(([k, t]) => ({ k, t, n: d.stages?.[k] || 0 })).concat([{ k: 'ready', t: 'Ready', n: d.readyCount }]);
+  const pipeMax = Math.max(1, ...pipe.map((p) => p.n));
+  const hour = Number(new Date().toLocaleString('en-IN', { ...IST, hour: 'numeric', hour12: false }));
+  const greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+
+  // Revenue chart: 7 bars, value on top, the week's average as a line, today in the brand colour.
+  const W = 640, H = 220, padL = 8, padB = 28, padT = 26, bw = 52;
+  const max = Math.max(1, ...series.map((s) => s.paise));
+  const avg = series.reduce((n, s) => n + s.paise, 0) / 7;
+  const x = (i) => padL + i * ((W - padL * 2) / 7) + ((W - padL * 2) / 7 - bw) / 2;
+  const y = (v) => padT + (H - padT - padB) * (1 - v / max);
+  const short = (p) => (p >= 100000 ? `₹${(p / 100000).toFixed(p >= 1000000 ? 0 : 1)}k` : `₹${Math.round(p / 100)}`);
+  const chart = `<svg class="rev" viewBox="0 0 ${W} ${H}" role="img" aria-label="Billed per day for the last 7 days">
+    ${series.map((s, i) => `<g><title>${fmtDate(s.day)}: ${rupees(s.paise)}, ${s.count} bill${s.count === 1 ? '' : 's'}</title>
+      <rect x="${x(i)}" y="${y(s.paise)}" width="${bw}" height="${Math.max(2, H - padB - y(s.paise))}" rx="3" class="${i === 6 ? 'today' : ''}"/>
+      <text x="${x(i) + bw / 2}" y="${y(s.paise) - 7}" class="val">${s.paise ? short(s.paise) : ''}</text>
+      <text x="${x(i) + bw / 2}" y="${H - 8}" class="day">${i === 6 ? 'Today' : new Date(s.day + 'T12:00:00Z').toLocaleDateString('en-IN', { weekday: 'short' })}</text></g>`).join('')}
+    ${avg ? `<line x1="${padL}" x2="${W - padL}" y1="${y(avg)}" y2="${y(avg)}" class="avg"/>` : ''}
+  </svg>`;
+
+  const attention = [
+    ...(d.latePickups || []).map((j) => ({ kind: 'Pickup late', tone: 'warn', ref: j.jobNo, who: j.customerName, what: `${j.slot || 'No slot'} · ${j.assignedTo?.name || 'nobody assigned'}`, age: `${Math.round((Date.now() - new Date(j.createdAt)) / 3600000)} h`, href: '#/tasks' })),
+    ...(d.overdue || []).map((o) => ({ kind: 'Order late', tone: 'warn', ref: o.orderNo, who: o.customerName, what: `Was due ${fmtDate(o.dueDate)}`, age: `${Math.max(1, Math.round((todayStart() - new Date(o.dueDate)) / 86400000))} d`, href: `#/order/${o._id}` })),
+    ...(d.uncollected || []).map((o) => ({ kind: 'Not collected', tone: 'gold', ref: o.orderNo, who: o.customerName, what: `${o.shelf ? `Shelf ${o.shelf}` : 'On shelf'}${o.balancePaise > 0 ? ` · ${rupees(o.balancePaise)} due` : ''}`, age: `${Math.floor((Date.now() - new Date(o.readySince)) / 86400000)} d`, href: `#/order/${o._id}` })),
+  ];
+  const cmode = [['Cash', d.collected.cashPaise], ['UPI', d.collected.upiPaise], ['Card', d.collected.cardPaise || 0]];
+
   view.innerHTML = `
-    <div class="phead"><div><h1>Dashboard</h1><p class="kicker">Today, ${fmtDate(Date.now())} · ${esc(state.shop.shopName || 'Washbae')}</p></div>
-      <div class="pact"><a class="btn" href="#/reports">Daily report</a><a class="btn" href="#/analytics">Analytics</a><a class="btn primary" href="#/new">+ New bill</a></div></div>
-    <div class="dashtop">
-    <div class="card dark hero">
-      <div class="k">Billed today</div>
-      <div class="v"><b>${rupees(d.today.billedPaise)}</b></div>
-      <div class="mono" style="font-size:12px;color:#bdbdc4">${d.today.bills} bill${d.today.bills === 1 ? '' : 's'} · collected ${rupees(collected)}</div>
+    <div class="phead"><div><h1>${greet}</h1><p class="kicker">${new Date().toLocaleDateString('en-IN', { ...IST, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}, ${esc(state.shop.shopName || 'Washbae')}</p></div>
+      <div class="pact"><a class="btn" href="#/reports">Daily report</a><a class="btn" href="#/analytics">Analytics</a></div></div>
+
+    <section class="strip" aria-label="Today in numbers">
+      <div class="kpi"><span class="klab">Billed today</span><b class="kval">${rupees(d.today.billedPaise)}</b>
+        <span class="ksub">${d.today.bills} bill${d.today.bills === 1 ? '' : 's'}${delta === null ? '' : ` <em class="${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta)}% vs yesterday</em>`}</span></div>
+      <div class="kpi"><span class="klab">Collected today</span><b class="kval">${rupees(collected)}</b>
+        <span class="split">${cmode.map(([t, v]) => `<i style="flex:${v || 0}" class="${t.toLowerCase()}" title="${t} ${rupees(v)}"></i>`).join('')}</span>
+        <span class="ksub">${cmode.map(([t, v]) => `${t} ${rupees(v)}`).join(' &nbsp; ')}</span></div>
+      <a class="kpi" href="#/dues"><span class="klab">Outstanding</span><b class="kval">${rupees(d.pending.paise)}</b><span class="ksub">${d.pending.orders} unpaid order${d.pending.orders === 1 ? '' : 's'}</span></a>
+      <a class="kpi" href="#/facility"><span class="klab">In process</span><b class="kval">${inProcess}</b><span class="ksub">${d.dueToday} due today${d.overdue.length ? ` <em class="down">${d.overdue.length} late</em>` : ''}</span></a>
+    </section>
+
+    <section class="panel">
+      <div class="phd"><h2>Order pipeline</h2><a href="#/facility">Open facility board</a></div>
+      <div class="pipe">${pipe.map((p) => `<a class="st ${p.k === 'ready' ? 'end' : ''} ${p.n ? '' : 'zero'}" href="${p.k === 'ready' ? '#/racks' : '#/facility'}" style="--w:${0.25 + 0.75 * (p.n / pipeMax)}">
+        <b>${p.n}</b><span>${p.t}</span></a>`).join('')}</div>
+    </section>
+
+    <div class="dgrid">
+      <section class="panel">
+        <div class="phd"><h2>Billed, last 7 days</h2><span class="muted">${rupees(series.reduce((n, s) => n + s.paise, 0))} this week · dashed line is the daily average</span></div>
+        ${chart}
+      </section>
+      <section class="panel">
+        <div class="phd"><h2>Counter and logistics</h2></div>
+        <div class="rows">
+          <a href="#/orders" data-view="ready"><span>Ready for collection</span><b>${d.readyCount}</b></a>
+          <a href="#/orders"><span>Due today</span><b>${d.dueToday}</b></a>
+          <a href="#/tasks"><span>Open pickups</span><b>${d.jobs?.pickup || 0}</b></a>
+          <a href="#/tasks"><span>Open deliveries</span><b>${d.jobs?.delivery || 0}</b></a>
+          <a href="#/issues"><span>Customer issues</span><b class="${d.openIssues ? 'warnv' : ''}">${d.openIssues || 0}</b></a>
+        </div>
+      </section>
     </div>
-    <div class="tiles">
-      <div class="tile"><div class="k">Cash in</div><div class="v">${rupees(d.collected.cashPaise)}</div></div>
-      <div class="tile"><div class="k">UPI / card in</div><div class="v">${rupees(d.collected.upiPaise + (d.collected.cardPaise || 0))}</div></div>
-      <a class="tile pink" href="#/dues" style="text-decoration:none"><div class="k">Pending dues</div><div class="v">${rupees(d.pending.paise)}</div><div class="mono" style="font-size:11px">${d.pending.orders} orders</div></a>
-      <a class="tile" href="#/orders" data-view="ready" style="text-decoration:none"><div class="k">Ready for pickup</div><div class="v">${d.readyCount}</div></a>
-      <a class="tile" href="#/tasks" style="text-decoration:none"><div class="k">Open pickups</div><div class="v">${d.jobs?.pickup || 0}</div></a>
-      <a class="tile" href="#/tasks" style="text-decoration:none"><div class="k">Open deliveries</div><div class="v">${d.jobs?.delivery || 0}</div></a>
-      <div class="tile"><div class="k">Due today</div><div class="v">${d.dueToday}</div></div>
-      <div class="tile"><div class="k">Late</div><div class="v" style="color:${d.overdue.length ? 'var(--warn)' : 'inherit'}">${d.overdue.length}</div></div>
-    </div></div>
-    <div class="dgrid"><div>
-    ${d.latePickups?.length || d.uncollected?.length || d.openIssues ? `<h2>Needs attention</h2><div class="card attn">
-      ${d.openIssues ? `<a class="kv" href="#/issues"><span><b>${d.openIssues} customer issue${d.openIssues === 1 ? '' : 's'} open</b></span><span>→</span></a>` : ''}
-      ${(d.latePickups || []).map((j) => `<a class="kv" href="#/tasks"><span><b>Pickup ${esc(j.jobNo)} waiting ${Math.round((Date.now() - new Date(j.createdAt)) / 3600000)} h</b><br><small class="muted">${esc(j.customerName)} · ${esc(j.slot || '')}${j.assignedTo?.name ? ` · ${esc(j.assignedTo.name)}` : ' · nobody assigned'}</small></span><span class="pill cancelled">Late</span></a>`).join('')}
-      ${(d.uncollected || []).map((o) => `<a class="kv" href="#/order/${o._id}"><span><b>${esc(o.orderNo)} ready ${Math.floor((Date.now() - new Date(o.readySince)) / 86400000)} days, not collected</b><br><small class="muted">${esc(o.customerName)}${o.shelf ? ` · shelf ${esc(o.shelf)}` : ''}${o.balancePaise > 0 ? ` · ${rupees(o.balancePaise)} due` : ''}</small></span><span class="pill ready">Ready</span></a>`).join('')}
-    </div>` : ''}
-    <h2>Cash in hand by staff · today</h2>
-    <div class="card">${d.byStaff.length ? `<table class="tbl"><tr><th>Staff</th><th class="r">Cash</th><th class="r">UPI</th><th class="r">Card</th></tr>
-      ${d.byStaff.map((s) => `<tr><td>${esc(s.name)}</td><td class="r"><b>${rupees(s.cash)}</b></td><td class="r">${rupees(s.upi)}</td><td class="r">${rupees(s.card)}</td></tr>`).join('')}</table>`
-      : '<p class="mono muted" style="margin:0;font-size:13px">No payments yet today.</p>'}</div>
-    <h2>In the facility now · <a href="#/facility">board</a></h2>
-    <div class="card">${stageCols.map(([k, t]) => `<div class="hbar"><span>${t}</span><i style="width:${((d.stages?.[k] || 0) / maxStage) * 100}%"></i><b>${d.stages?.[k] || 0}</b></div>`).join('')}</div>
-    </div><div>
-    <h2>Last 7 days billed</h2>
-    <div class="card"><div class="bars">${days.map((day, i) => {
-      const w = byDay[day];
-      const label = new Date(day + 'T12:00:00Z').toLocaleDateString('en-IN', { weekday: 'short' });
-      return `<div class="${i === 6 ? 'today' : ''}" title="${label}: ${w ? rupees(w.paise) : '₹0'}"><i style="height:${w ? Math.max(3, (w.paise / max) * 100) : 0}%"></i><span>${label}</span></div>`;
-    }).join('')}</div></div>
-    ${d.overdue.length ? `<h2>Late orders</h2>${state.shop.integrations?.whatsapp ? '<button class="btn block" id="lateMsg" style="margin-bottom:10px">Message late customers on WhatsApp</button>' : ''}<div class="list">${d.overdue.map((o) => `
-      <a class="o" href="#/order/${o._id}"><div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${esc(o.customerName)}</span><span class="due late">Due ${fmtDate(o.dueDate)}</span></div></a>`).join('')}</div>` : ''}
-    </div></div>`;
+
+    <div class="dgrid">
+      <section class="panel flushp">
+        <div class="phd"><h2>Needs attention</h2>${d.overdue.length && state.shop.integrations?.whatsapp ? '<button class="btn sm" id="lateMsg" type="button">Message late customers</button>' : `<span class="muted">${attention.length} item${attention.length === 1 ? '' : 's'}</span>`}</div>
+        ${attention.length ? `<table class="tbl data"><thead><tr><th>Type</th><th>Ref</th><th>Customer</th><th>Detail</th><th class="r">Age</th></tr></thead><tbody>
+          ${attention.map((a) => `<tr data-href="${a.href}" tabindex="0"><td><span class="tag ${a.tone}">${a.kind}</span></td><td class="no">${esc(a.ref)}</td><td>${esc(a.who)}</td><td class="muted">${esc(a.what)}</td><td class="r">${a.age}</td></tr>`).join('')}
+        </tbody></table>` : '<p class="calm">Nothing is late. Pickups, orders and collections are on time.</p>'}
+      </section>
+      <section class="panel flushp">
+        <div class="phd"><h2>Collections by staff, today</h2></div>
+        ${d.byStaff.length ? `<table class="tbl"><thead><tr><th>Staff</th><th class="r">Cash</th><th class="r">UPI</th><th class="r">Card</th></tr></thead><tbody>
+          ${d.byStaff.map((s) => `<tr><td>${esc(s.name)}</td><td class="r"><b>${rupees(s.cash)}</b></td><td class="r">${rupees(s.upi)}</td><td class="r">${rupees(s.card)}</td></tr>`).join('')}</tbody></table>`
+          : '<p class="calm">No payments taken yet today.</p>'}
+      </section>
+    </div>`;
   $$('[data-view]').forEach((a) => (a.onclick = () => (state.list.view = a.dataset.view)));
+  $$('tr[data-href]').forEach((tr) => {
+    tr.onclick = () => (location.hash = tr.dataset.href);
+    tr.onkeydown = (e) => { if (e.key === 'Enter') location.hash = tr.dataset.href; };
+  });
   $('#lateMsg') && ($('#lateMsg').onclick = () => act(async () => {
     if (!confirm('Send a "taking a little longer" WhatsApp message to every customer with a late order?')) return;
     const r = await api('/api/orders/late/notify', { method: 'POST' });

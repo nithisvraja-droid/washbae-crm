@@ -4,10 +4,10 @@
   "name": "Washbae",
   "launcherName": "Washbae",
   "display": "standalone",
-  "themeColor": "#FFFFFF",
-  "themeColorDark": "#17110B",
+  "themeColor": "#0F1B2D",
+  "themeColorDark": "#0F1B2D",
   "navigationColor": "#FFFFFF",
-  "navigationColorDark": "#17110B",
+  "navigationColorDark": "#0F1B2D",
   "navigationDividerColor": "#E5E7EB",
   "navigationDividerColorDark": "#2A2118",
   "backgroundColor": "#FFFFFF",
@@ -15,7 +15,6 @@
   "startUrl": "/app",
   "iconUrl": "https://washbae.onrender.com/icon-512.png",
   "maskableIconUrl": "https://washbae.onrender.com/icon-512.png",
-  
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
     "path": "./upload.keystore",
