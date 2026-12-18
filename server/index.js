@@ -795,7 +795,7 @@ app.patch('/api/orders/:id', needLogin, wrap(async (req, res) => {
   for (const old of o.items) if (old.deliveredQty > 0 && !items.some((i) => i.code === old.code)) throw new InputError(`${old.name} was already handed over and can't be removed`);
   let discountPaise = o.discountPaise || 0;
   if (b.discount !== undefined && String(b.discount).trim() !== '') {
-    const d = parseRupees(b.discount);
+    const d = /^0*(\.0*)?$/.test(String(b.discount).trim()) ? 0 : parseRupees(b.discount);
     if (d !== discountPaise && !(req.user.role === 'owner' || req.user.canDiscount)) throw new InputError('You are not allowed to give discounts');
     discountPaise = d;
   }

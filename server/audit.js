@@ -14,7 +14,7 @@ const sortKeys = (v) => {
 export function entryText(e) {
   return JSON.stringify(sortKeys({
     seq: e.seq, at: new Date(e.at).toISOString(), action: e.action, kind: e.kind || 'other',
-    by: e.by ? { id: e.by.id || '', name: e.by.name || '', role: e.by.role || '' } : null,
+    by: { id: e.by?.id || '', name: e.by?.name || '', role: e.by?.role || '' },
     ip: e.ip || '', ref: e.ref || '', summary: e.summary || '', ok: e.ok !== false,
     before: e.before ?? null, after: e.after ?? null,
   }));
@@ -44,7 +44,8 @@ async function write(entry) {
     }
     const e = {
       seq: head.seq + 1, at: new Date(), action: entry.action, kind: entry.kind || 'other',
-      by: entry.by ? { id: String(entry.by.id || entry.by._id || ''), name: entry.by.name || '', role: entry.by.role || '' } : undefined,
+      // Always an object: the database keeps an empty one, and the hash must match what is read back.
+      by: { id: String(entry.by?.id || entry.by?._id || ''), name: entry.by?.name || '', role: entry.by?.role || '' },
       ip: entry.ip || '', ref: entry.ref ? String(entry.ref).slice(0, 60) : '', summary: entry.summary ? String(entry.summary).slice(0, 300) : '',
       ok: entry.ok !== false, before: plain(redact(entry.before)), after: plain(redact(entry.after)), prevHash: head.hash,
     };

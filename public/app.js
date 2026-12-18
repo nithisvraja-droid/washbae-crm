@@ -605,7 +605,8 @@ async function editBill(o) {
     $('#esave').onclick = () => act(async () => {
       const items = [...lines].filter(([, l]) => l.qty > 0).map(([code, l]) => ({ code, qty: l.qty }));
       try {
-        await api(`/api/orders/${o._id}`, { method: 'PATCH', body: { items, reason: $('#ereason').value, ...($('#edisc') ? { discount: $('#edisc').value } : {}) } });
+        const disc = $('#edisc') && $('#edisc').value.trim() !== ((o.discountPaise || 0) / 100).toFixed(0) ? { discount: $('#edisc').value.trim() || '0' } : {};
+        await api(`/api/orders/${o._id}`, { method: 'PATCH', body: { items, reason: $('#ereason').value, ...disc } });
       } catch (x) { $('#eerr').textContent = x.message; throw x; }
       toast('Bill changed');
       await order(o._id);
