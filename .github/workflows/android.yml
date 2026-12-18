@@ -96,6 +96,19 @@ jobs:
           path: out/
           retention-days: 90
 
+      # Also attach the files to a Release page: easy to download on a phone (Code > Releases).
+      - name: Publish to the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$SIGNED" = "1" ]; then
+            NOTES="Upload Washbae-v${VERSION_CODE}-playstore.aab to Play Console. Install Washbae-v${VERSION_CODE}-install.apk on a phone to test before uploading."
+          else
+            NOTES="Test build only (unsigned for the Play Store). Add the ANDROID_KEY_PASSWORD secret and run the Android app workflow again for Play Store files."
+          fi
+          gh release create "android-v${VERSION_CODE}" out/* --target "$GITHUB_SHA" --prerelease \
+            --title "Washbae Android app, build ${VERSION_CODE}" --notes "$NOTES"
+
       - name: Summary
         if: env.SIGNED == '1'
         run: |
