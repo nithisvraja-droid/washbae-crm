@@ -13,6 +13,8 @@ const rupees = (p) => '₹' + ((p || 0) / 100).toLocaleString('en-IN', { maximum
 const IST = { timeZone: 'Asia/Kolkata' };
 const fmtDate = (d) => new Date(d).toLocaleDateString('en-IN', { ...IST, day: 'numeric', month: 'short', year: 'numeric' });
 const STATUS = { received: 'In process', ready: 'Ready', delivered: 'Delivered', cancelled: 'Cancelled' };
+const STAGE = { received: 'Received', washing: 'Washing', drycleaning: 'Dry cleaning', drying: 'Drying', ironing: 'Ironing', packing: 'Packing' };
+const statusText = (o) => (o.status === 'received' ? STAGE[o.stage] || 'Received' : STATUS[o.status]);
 let prices = null;
 
 async function api(path, { method = 'GET', body } = {}) {
@@ -128,7 +130,7 @@ async function account() {
     <h2>My orders</h2>
     <div class="list">${d.orders.map((o) => `
       <div class="o">
-        <div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${fmtDate(o.createdAt)}</span><span class="pill ${o.status}">${STATUS[o.status]}${o.status === 'ready' && o.shelf ? '' : ''}</span></div>
+        <div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${fmtDate(o.createdAt)}</span><span class="pill ${o.status}">${statusText(o)}</span></div>
         <div class="l2"><span>${o.pieces} pcs · ${rupees(o.totalPaise)}${o.balancePaise > 0 && o.status !== 'cancelled' ? ` · <b class="bal">${rupees(o.balancePaise)} due</b>` : ''}</span><a href="${esc(o.billUrl)}">${o.balancePaise > 0 && o.status !== 'cancelled' ? 'Pay / track →' : 'Bill &amp; tracking →'}</a></div>
         ${o.status === 'delivered' ? (o.feedback?.rating ? `<div class="mono gold" style="margin-top:8px">${'★'.repeat(o.feedback.rating)}${'☆'.repeat(5 - o.feedback.rating)}</div>`
           : `<div class="stars" data-order="${esc(o.orderNo)}" aria-label="Rate ${esc(o.orderNo)}">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}" aria-label="${n} star${n > 1 ? 's' : ''}">★</button>`).join('')}</div>`) : ''}
@@ -153,16 +155,20 @@ async function account() {
 
   const sel = $('#bsel');
   if (sel) sel.onchange = () => $('#baddr').classList.toggle('hidden', sel.value !== 'new');
+  const bookId = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^\w-]/g, '');
   $('#book').onsubmit = async (e) => {
     e.preventDefault();
+    const btn = $('#book button.primary');
+    if (btn.disabled) return;
+    btn.disabled = true;
     $('#berr').textContent = '';
     const address = sel && sel.value !== 'new' ? p.addresses[Number(sel.value)] : $('#baddr').value;
     try {
-      const r = await api('/api/my/book', { method: 'POST', body: { address, slot: `${$('#bday').value}, ${$('#btime').value}`, notes: $('#bnotes').value } });
+      const r = await api('/api/my/book', { method: 'POST', body: { address, slot: `${$('#bday').value}, ${$('#btime').value}`, notes: $('#bnotes').value, clientId: bookId } });
       if (!sel && address.trim() && !p.addresses.includes(address.trim())) await api('/api/my/profile', { method: 'PATCH', body: { addresses: [address.trim()] } }).catch(() => {});
-      toast(`Pickup ${r.jobNo} booked`);
+      toast(r.duplicate ? `You already have pickup ${r.jobNo} booked` : `Pickup ${r.jobNo} booked`);
       await account();
-    } catch (x) { $('#berr').textContent = x.message; }
+    } catch (x) { $('#berr').textContent = x.message; btn.disabled = false; }
   };
   $$('.stars[data-order]').forEach((box) => {
     const btns = $$('button', box);

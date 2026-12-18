@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import {
-  User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, STAGES, nextOrderNo, nextReceiptNo, nextJobNo, getSettings, seedPrices,
+  User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, PaymentEvent, STAGES, STATIONS, nextOrderNo, nextReceiptNo, nextJobNo, getSettings, seedPrices,
 } from './models.js';
 import {
   InputError, expandRacks, normalizePhone, priceItems, computeTotals, dueDate, istDayRange, istDateRange, istYmd, rupees, formatDate,
@@ -32,6 +32,8 @@ async function loadKeys() {
 const PROD = process.env.NODE_ENV === 'production';
 const PORT = process.env.PORT || 3000;
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/washbae';
+// Automated end-to-end tests make many requests from one address; real limits apply everywhere else.
+const lim = (n) => (process.env.APP_ENV === 'test' ? n * 200 : n);
 const OWNER_PIN = (process.env.OWNER_PIN || (PROD ? '' : '9999')).trim();
 const STAFF_PIN = (process.env.STAFF_PIN || (PROD ? '' : '1111')).trim();
 if (!OWNER_PIN) {
@@ -181,7 +183,7 @@ const publicShop = (s) => ({
   hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0,
   racks: { labels: s.racks?.labels || [], perRack: s.racks?.perRack || 3 },
 });
-app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
+app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const pin = String(req.body?.pin || '').trim();
   const u = pin && pin.length <= 20 ? await User.findOne({ pinKey: pinKey(pin), active: true }).lean() : null;
   if (!u) return res.status(401).json({ error: 'Wrong PIN' });
@@ -193,7 +195,7 @@ app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standard
   res.cookie('wb', sign(u), COOKIE).json({ role: u.role });
 }));
 const sha = (v) => createHash('sha256').update(String(v)).digest('hex');
-app.post('/api/login/2fa', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
+app.post('/api/login/2fa', rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const [id, exp, sig] = String(req.body?.ticket || '').split('.');
   if (!id || !exp || Number(exp) < Date.now() || !same(sig || '', hmac(`2fa|${id}|${exp}`)) || !mongoose.isValidObjectId(id)) {
     return res.status(401).json({ error: 'Took too long. Enter your PIN again.' });
@@ -635,7 +637,7 @@ app.post('/api/orders/:id/stage', needLogin, wrap(async (req, res) => {
     { new: true, lean: true }
   );
   if (!o) throw new InputError('Only orders still in process can move between stations');
-  const moves = o.history.filter((h) => ['washing', 'drycleaning', 'ironing', 'packing'].includes(h.status)).length;
+  const moves = o.history.filter((h) => STATIONS.includes(h.status)).length;
   if (stage === 'shelf') later(() => msg.ready(req, o));
   else if (moves === 1) later(() => msg.processing(req, o, STAGE_LABEL[stage].toLowerCase()));
   res.json(view(o, req));
@@ -812,13 +814,55 @@ app.get('/api/reports/day', needLogin, needOwner, wrap(async (req, res) => {
   res.json({ date: ymd, ...(await dayReport(start, end)) });
 }));
 
+// Payments check: every rupee received on a day, matched to a bill and a receipt, plus anything that does not add up.
+app.get('/api/reconcile', needLogin, needOwner, wrap(async (req, res) => {
+  const ymd = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : istYmd();
+  const { start, end } = istDateRange(ymd);
+  const [rows, events, close, overpaid, broken, dupes, noReceipt, givenUnpaid] = await Promise.all([
+    Order.aggregate([{ $unwind: '$payments' }, { $match: { 'payments.at': { $gte: start, $lt: end } } }, { $sort: { 'payments.at': 1 } },
+      { $project: { _id: 0, orderNo: 1, token: 1, customerName: 1, status: 1, balancePaise: 1, receiptNo: '$payments.receiptNo', amountPaise: '$payments.amountPaise',
+        mode: '$payments.mode', at: '$payments.at', by: '$payments.by.name', gatewayId: '$payments.gatewayId' } }]),
+    PaymentEvent.find({ at: { $gte: start, $lt: end } }).sort({ at: 1 }).lean(),
+    CashClose.findOne({ day: ymd }).lean(),
+    Order.find({ balancePaise: { $lt: 0 }, status: { $ne: 'cancelled' } }).select('orderNo customerName balancePaise token').limit(50).lean(),
+    Order.aggregate([{ $match: { status: { $ne: 'cancelled' } } },
+      { $project: { orderNo: 1, customerName: 1, token: 1, paidPaise: 1, totalPaise: 1, balancePaise: 1, sum: { $sum: '$payments.amountPaise' } } },
+      { $match: { $expr: { $or: [{ $ne: ['$paidPaise', '$sum'] }, { $ne: ['$balancePaise', { $subtract: ['$totalPaise', '$paidPaise'] }] }] } } }, { $limit: 50 }]),
+    Order.aggregate([{ $unwind: '$payments' }, { $match: { 'payments.gatewayId': { $type: 'string', $ne: '' } } },
+      { $group: { _id: '$payments.gatewayId', n: { $sum: 1 }, orders: { $addToSet: '$orderNo' } } }, { $match: { n: { $gt: 1 } } }, { $limit: 50 }]),
+    Order.aggregate([{ $unwind: '$payments' }, { $match: { $or: [{ 'payments.receiptNo': { $exists: false } }, { 'payments.receiptNo': '' }, { 'payments.receiptNo': null }] } },
+      { $project: { _id: 0, orderNo: 1, amountPaise: '$payments.amountPaise', at: '$payments.at' } }, { $limit: 50 }]),
+    Order.find({ status: 'delivered', balancePaise: { $gt: 0 }, updatedAt: { $gte: start, $lt: end } }).select('orderNo customerName balancePaise token').limit(50).lean(),
+  ]);
+  const totals = { cash: 0, upi: 0, card: 0, online: 0 };
+  for (const r of rows) totals[r.mode] = (totals[r.mode] || 0) + r.amountPaise;
+  const receiptsOnline = new Set(rows.filter((r) => r.gatewayId).map((r) => r.gatewayId));
+  const gatewayPaid = events.filter((ev) => ev.event === 'payment_link.paid' && ['recorded', 'duplicate', 'unmatched'].includes(ev.outcome));
+  const unmatched = (await PaymentEvent.find({ outcome: 'unmatched' }).sort({ at: -1 }).limit(50).lean());
+  const problems = [
+    ...unmatched.map((ev) => ({ kind: 'unmatched', text: `${rupees(ev.amountPaise || 0)} paid online (${ev.paymentId || ev.linkId}) did not match any bill`, at: ev.at })),
+    ...overpaid.map((o) => ({ kind: 'overpaid', text: `${o.orderNo} (${o.customerName}) is overpaid by ${rupees(-o.balancePaise)}: refund or adjust`, token: o.token })),
+    ...broken.map((o) => ({ kind: 'mismatch', text: `${o.orderNo}: paid total does not equal its receipts. Tell your developer.`, token: o.token })),
+    ...dupes.map((d) => ({ kind: 'duplicate', text: `Online payment ${d._id} is recorded ${d.n} times (${d.orders.join(', ')})` })),
+    ...noReceipt.map((r) => ({ kind: 'noreceipt', text: `${r.orderNo}: a ${rupees(r.amountPaise)} payment has no receipt number` })),
+  ];
+  res.json({
+    date: ymd, payments: rows, totals, count: rows.length,
+    total: Object.values(totals).reduce((a, b) => a + b, 0),
+    online: { gateway: gatewayPaid.length, matched: gatewayPaid.filter((ev) => ev.outcome !== 'unmatched').length,
+      receipts: receiptsOnline.size, failed: events.filter((ev) => ev.outcome === 'failed'), expired: events.filter((ev) => ['expired', 'cancelled'].includes(ev.outcome)).length },
+    cashClose: close ? { expectedPaise: close.expectedPaise, countedPaise: close.countedPaise, differencePaise: close.differencePaise, by: close.by?.name } : null,
+    givenUnpaid, problems,
+  });
+}));
+
 // Full backup the owner can download and keep (no PIN keys, secrets or integration keys).
 // Full backup in MongoDB Extended JSON, so ids, dates and numbers come back exactly (scripts/restore.mjs).
 // The owner can download it; the nightly GitHub job uses the backup key instead of a login.
 const BACKUP_SETS = [
   ['users', User], ['prices', Price], ['customers', Customer], ['jobs', Job], ['orders', Order], ['counters', Counter],
   ['suppliers', Supplier], ['expenses', Expense], ['cashentries', CashEntry], ['cashcloses', CashClose],
-  ['stockitems', StockItem], ['stockmoves', StockMove], ['tallyexports', TallyExport],
+  ['stockitems', StockItem], ['stockmoves', StockMove], ['tallyexports', TallyExport], ['paymentevents', PaymentEvent],
 ];
 const backupAuth = wrap(async (req, res, next) => {
   const key = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
@@ -915,7 +959,7 @@ app.get('/api/analytics', needLogin, needOwner, wrap(async (req, res) => {
     st.bills++; st.billedPaise += o.totalPaise;
     const h = [...(o.history || [])].sort((a, b) => new Date(a.at) - new Date(b.at));
     h.forEach((e, idx) => {
-      if (['washing', 'drycleaning', 'ironing', 'packing'].includes(e.status)) {
+      if (STATIONS.includes(e.status)) {
         const next = h[idx + 1];
         stations[e.status] = stations[e.status] || { stage: e.status, moves: 0, hours: 0, timed: 0 };
         stations[e.status].moves++;
@@ -953,7 +997,7 @@ app.get('/api/analytics', needLogin, needOwner, wrap(async (req, res) => {
       readyHours: readyN ? readySum / readyN : null, deliveredHours: delivN ? delivSum / delivN : null,
       onTimePct: readyN ? Math.round((onTime / readyN) * 100) : null, readyN,
     },
-    stations: ['washing', 'drycleaning', 'ironing', 'packing'].map((k) => stations[k] || { stage: k, moves: 0, hours: 0, timed: 0 })
+    stations: STATIONS.map((k) => stations[k] || { stage: k, moves: 0, hours: 0, timed: 0 })
       .map((x) => ({ stage: x.stage, moves: x.moves, avgHours: x.timed ? x.hours / x.timed : null })),
     machines: Object.values(machines).sort((a, b) => b.loads - a.loads),
     feedback: {
@@ -1063,22 +1107,45 @@ app.post('/api/jobs/:id/close', needLogin, wrap(async (req, res) => {
 }));
 
 // ---------- customer portal: public pickup booking ----------
-app.post('/api/public/book', rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
+// A customer who taps Book twice, retries on a bad network, or books again within 30 minutes gets the booking
+// they already have instead of a second pickup. Two copies of the same request are caught by clientId.
+const cleanClientId = (v) => (/^[\w-]{8,64}$/.test(String(v || '')) ? String(v) : undefined);
+async function existingBooking(phone, clientId) {
+  if (clientId) {
+    const same = await Job.findOne({ clientId }).lean();
+    if (same) return same;
+  }
+  return Job.findOne({ customerPhone: phone, type: 'pickup', source: 'customer', status: { $in: ['open', 'assigned'] },
+    createdAt: { $gte: new Date(Date.now() - 30 * 60 * 1000) } }).sort({ createdAt: -1 }).lean();
+}
+async function createBooking(data) {
+  try { return { job: await Job.create(data), fresh: true }; } catch (e) {
+    if (e?.code === 11000 && data.clientId) { const job = await Job.findOne({ clientId: data.clientId }).lean(); if (job) return { job, fresh: false }; }
+    throw e;
+  }
+}
+app.post('/api/public/book', rateLimit({ windowMs: 60 * 60 * 1000, limit: lim(5), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const b = req.body || {};
   if (b.website) return res.status(201).json({ jobNo: 'OK' }); // bots fill hidden fields
-  const job = await Job.create({
-    jobNo: await nextJobNo(), type: 'pickup', source: 'customer', status: 'open',
-    customerName: text(b.name, 60, 'your name', true), customerPhone: normalizePhone(b.phone),
-    address: text(b.address, 200, 'your address', true), slot: text(b.slot, 60, 'time slot'), notes: text(b.notes, 200, 'notes'),
-    history: [{ status: 'open', note: 'Booked online by the customer' }],
-  });
-  await Customer.updateOne({ phone: job.customerPhone }, { $setOnInsert: { name: job.customerName, addresses: [job.address] } }, { upsert: true }).catch(() => {});
-  later(() => msg.pickup(job));
-  later(() => msg.shop('pickup booking', job.jobNo, job.customerName, job.customerPhone, `${job.slot || 'earliest slot'} · ${job.address}${job.notes ? ` · ${job.notes}` : ''}`));
+  const name = text(b.name, 60, 'your name', true), phone = normalizePhone(b.phone);
+  const address = text(b.address, 200, 'your address', true), slot = text(b.slot, 60, 'time slot'), notes = text(b.notes, 200, 'notes');
+  const clientId = cleanClientId(b.clientId);
+  let job = await existingBooking(phone, clientId);
+  const duplicate = Boolean(job);
+  if (!job) {
+    const made = await createBooking({ jobNo: await nextJobNo(), type: 'pickup', source: 'customer', status: 'open', clientId,
+      customerName: name, customerPhone: phone, address, slot, notes, history: [{ status: 'open', note: 'Booked online by the customer' }] });
+    job = made.job;
+    if (made.fresh) {
+      await Customer.updateOne({ phone: job.customerPhone }, { $setOnInsert: { name: job.customerName, addresses: [job.address] } }, { upsert: true }).catch(() => {});
+      later(() => msg.pickup(job));
+      later(() => msg.shop('pickup booking', job.jobNo, job.customerName, job.customerPhone, `${job.slot || 'earliest slot'} · ${job.address}${job.notes ? ` · ${job.notes}` : ''}`));
+    }
+  }
   const s = await shop();
   const shopPhone = String(s.phone || '').replace(/\D/g, '').slice(-10);
-  res.status(201).json({
-    jobNo: job.jobNo,
+  res.status(duplicate ? 200 : 201).json({
+    jobNo: job.jobNo, slot: job.slot, duplicate,
     waShop: shopPhone.length === 10 ? whatsappLink(shopPhone, `Hi Washbae, I just booked a pickup (${job.jobNo}) for ${job.slot || 'the earliest slot'}.`) : null,
   });
 }));
@@ -1107,7 +1174,7 @@ app.get('/tag/:id', wrap(async (req, res) => {
 
 // ---------- customer portal (/my): login with mobile + any bill or booking number ----------
 const needCustomer = (req, res, next) => (req.customer ? next() : res.status(401).json({ error: 'Please log in' }));
-const custLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
+const custLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10), standardHeaders: true, legacyHeaders: false });
 app.get('/api/public/prices', wrap(async (req, res) => {
   res.json(await Price.find({ active: true }).sort({ sort: 1, group: 1, name: 1 }).select('-_id group name pricePaise days').lean());
 }));
@@ -1188,15 +1255,19 @@ app.patch('/api/my/profile', needCustomer, wrap(async (req, res) => {
   await Customer.updateOne({ phone: req.customer }, { $set: set }, { upsert: true });
   res.json({ ok: true });
 }));
-app.post('/api/my/book', needCustomer, rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
+app.post('/api/my/book', needCustomer, rateLimit({ windowMs: 60 * 60 * 1000, limit: lim(5), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const b = req.body || {};
   const c = await Customer.findOne({ phone: req.customer }).lean();
-  const job = await Job.create({
-    jobNo: await nextJobNo(), type: 'pickup', source: 'customer', status: 'open',
+  const clientId = cleanClientId(b.clientId);
+  const found = await existingBooking(req.customer, clientId);
+  if (found) return res.json({ jobNo: found.jobNo, slot: found.slot, duplicate: true });
+  const { job, fresh } = await createBooking({
+    jobNo: await nextJobNo(), type: 'pickup', source: 'customer', status: 'open', clientId,
     customerName: text(b.name || c?.name, 60, 'your name', true), customerPhone: req.customer,
     address: text(b.address, 200, 'the pickup address', true), slot: text(b.slot, 60, 'time slot'), notes: text(b.notes, 200, 'notes'),
     history: [{ status: 'open', note: 'Booked by the customer in My account' }],
   });
+  if (!fresh) return res.json({ jobNo: job.jobNo, slot: job.slot, duplicate: true });
   later(() => msg.pickup(job));
   later(() => msg.shop('pickup booking', job.jobNo, job.customerName, job.customerPhone, `${job.slot || 'earliest slot'} · ${job.address}${job.notes ? ` · ${job.notes}` : ''}`));
   res.status(201).json({ jobNo: job.jobNo, slot: job.slot });
@@ -1217,16 +1288,30 @@ app.post('/api/my/feedback', needCustomer, wrap(async (req, res) => {
 // Razorpay also calls this directly, so the payment is recorded even if the customer closes the page.
 app.post('/api/razorpay/webhook', wrap(async (req, res) => {
   if (!verifyWebhook(req.rawBody, req.get('x-razorpay-signature'))) return res.status(400).json({ error: 'Bad signature' });
-  if (req.body?.event === 'payment_link.paid') {
-    const link = req.body.payload?.payment_link?.entity;
-    const pay = req.body.payload?.payment?.entity;
-    await recordOnline(req, link?.notes?.orderId, pay?.id, Number(pay?.amount || link?.amount_paid));
+  const event = String(req.body?.event || '');
+  const link = req.body?.payload?.payment_link?.entity;
+  const pay = req.body?.payload?.payment?.entity;
+  const orderId = String(link?.notes?.orderId || pay?.notes?.orderId || '');
+  const base = { event, paymentId: pay?.id, linkId: link?.id, orderId, method: pay?.method, via: 'webhook' };
+  const orderNo = async () => (mongoose.isValidObjectId(orderId) ? (await Order.findById(orderId, { orderNo: 1 }).lean())?.orderNo : undefined);
+  if (event === 'payment_link.paid') {
+    const amount = Number(pay?.amount || link?.amount_paid);
+    const r = await recordOnline(req, orderId, pay?.id, amount);
+    await logPayment({ ...base, key: `paid:${pay?.id || link?.id}`, outcome: r.outcome, amountPaise: amount, orderNo: r.orderNo || await orderNo(), receiptNo: r.receiptNo });
+    if (r.outcome === 'unmatched') later(() => msg.shop('unmatched payment', pay?.id || link?.id || '-', pay?.email || '-', pay?.contact || '-', `${rupees(amount)} paid online but no bill matched. Check Payments check.`));
+  } else if (event === 'payment.failed') {
+    await logPayment({ ...base, key: `failed:${pay?.id}`, outcome: 'failed', amountPaise: Number(pay?.amount) || 0, orderNo: await orderNo(),
+      reason: String(pay?.error_description || pay?.error_reason || 'Payment failed').slice(0, 200) });
+  } else if (event === 'payment_link.expired' || event === 'payment_link.cancelled') {
+    await logPayment({ ...base, key: `${event}:${link?.id}`, outcome: event.endsWith('expired') ? 'expired' : 'cancelled', amountPaise: Number(link?.amount) || 0, orderNo: await orderNo() });
+  } else if (event) {
+    await logPayment({ ...base, key: `${event}:${pay?.id || link?.id || Date.now()}`, outcome: 'other', amountPaise: Number(pay?.amount || link?.amount) || 0 });
   }
   res.json({ ok: true });
 }));
 
 // ---------- system health (owner) and problems reported by the app ----------
-app.post('/api/client-error', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false }), (req, res) => {
+app.post('/api/client-error', rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(30), standardHeaders: true, legacyHeaders: false }), (req, res) => {
   const b = req.body || {};
   if (req.user) ErrorLog.create({ source: 'app', message: String(b.message || '').slice(0, 300), where: String(b.where || '').slice(0, 120), user: req.user.name }).catch(() => {});
   res.json({ ok: true });
@@ -1269,7 +1354,7 @@ mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, resetShop: () => {
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 // ---------- public bill + live tracking page (the WhatsApp link) ----------
-const STAGE_LABEL = { received: 'Received', washing: 'Washing', drycleaning: 'Dry cleaning', ironing: 'Ironing', packing: 'Packing', shelf: 'Ready' };
+const STAGE_LABEL = { received: 'Received', washing: 'Washing', drycleaning: 'Dry cleaning', drying: 'Drying', ironing: 'Ironing', packing: 'Packing', shelf: 'Ready' };
 async function findByToken(token) {
   return /^[\w-]{20,30}$/.test(token) ? Order.findOne({ token }).lean() : null;
 }
@@ -1285,8 +1370,9 @@ app.get('/b/:token/pdf', wrap(async (req, res) => {
 // ---------- online payments (Razorpay payment links) ----------
 // Records a gateway payment once, however many times Razorpay or the customer's browser reports it.
 async function recordOnline(req, orderId, paymentId, amountPaise) {
-  if (!mongoose.isValidObjectId(orderId) || !paymentId || !(amountPaise > 0)) return null;
-  if (await Order.exists({ _id: orderId, 'payments.gatewayId': paymentId })) return null;
+  if (!mongoose.isValidObjectId(orderId) || !paymentId || !(amountPaise > 0)) return { outcome: 'unmatched' };
+  const had = await Order.findOne({ 'payments.gatewayId': paymentId }, { orderNo: 1, payments: { $elemMatch: { gatewayId: paymentId } } }).lean();
+  if (had) return { outcome: 'duplicate', orderNo: had.orderNo, receiptNo: had.payments?.[0]?.receiptNo };
   const receiptNo = await nextReceiptNo();
   const o = await Order.findOneAndUpdate(
     { _id: orderId, 'payments.gatewayId': { $ne: paymentId } },
@@ -1294,9 +1380,18 @@ async function recordOnline(req, orderId, paymentId, amountPaise) {
       $push: { payments: { receiptNo, amountPaise, mode: 'online', at: new Date(), by: { name: 'Paid online' }, gatewayId: paymentId } } },
     { new: true, lean: true }
   );
-  if (o) later(() => msg.receipt(req, o, o.payments[o.payments.length - 1]));
-  if (o) later(() => msg.shop('online payment', receiptNo, o.customerName, o.customerPhone, `${rupees(amountPaise)} for ${o.orderNo} · balance ${rupees(o.balancePaise)}`));
-  return o;
+  if (!o) {
+    const again = await Order.findOne({ _id: orderId, 'payments.gatewayId': paymentId }, { orderNo: 1 }).lean();
+    return again ? { outcome: 'duplicate', orderNo: again.orderNo } : { outcome: 'unmatched' };
+  }
+  later(() => msg.receipt(req, o, o.payments[o.payments.length - 1]));
+  later(() => msg.shop('online payment', receiptNo, o.customerName, o.customerPhone, `${rupees(amountPaise)} for ${o.orderNo} · balance ${rupees(o.balancePaise)}`));
+  if (o.balancePaise < 0) later(() => msg.shop('overpayment', receiptNo, o.customerName, o.customerPhone, `${o.orderNo} paid ${rupees(-o.balancePaise)} more than the bill. Refund or adjust it.`));
+  return { outcome: 'recorded', order: o, orderNo: o.orderNo, receiptNo };
+}
+// Stores one gateway event. A repeat of the same event (Razorpay retries webhooks) is ignored.
+async function logPayment(ev) {
+  await PaymentEvent.create(ev).catch((e) => { if (e?.code !== 11000) console.error('payment log:', e.message); });
 }
 app.get('/b/:token/pay', custLimit, wrap(async (req, res) => {
   const o = await findByToken(String(req.params.token));
@@ -1317,10 +1412,15 @@ app.get('/b/:token/paid', wrap(async (req, res) => {
   if (verifyLinkCallback(q) && q.razorpay_payment_link_status === 'paid') {
     try {
       const link = await fetchPaymentLink(String(q.razorpay_payment_link_id));
-      if (link.status === 'paid' && link.notes?.orderId === String(o._id)) await recordOnline(req, o._id, String(q.razorpay_payment_id), link.amount_paid);
+      if (link.status === 'paid' && link.notes?.orderId === String(o._id)) {
+        const r = await recordOnline(req, o._id, String(q.razorpay_payment_id), link.amount_paid);
+        if (r.outcome === 'recorded') await logPayment({ key: `paid:${q.razorpay_payment_id}`, event: 'payment_link.paid', outcome: 'recorded', via: 'return',
+          paymentId: String(q.razorpay_payment_id), linkId: String(q.razorpay_payment_link_id), orderId: String(o._id), orderNo: o.orderNo, receiptNo: r.receiptNo, amountPaise: link.amount_paid });
+      }
     } catch (e) { console.error('Razorpay check failed:', e.message); }
     return res.redirect(303, `/b/${o.token}?paid=1`);
   }
+  if (q.razorpay_payment_link_status) return res.redirect(303, `/b/${o.token}?payfail=1`);
   res.redirect(303, `/b/${o.token}`);
 }));
 app.post('/b/:token/feedback', custLimit, wrap(async (req, res) => {
@@ -1338,11 +1438,20 @@ app.get('/b/:token', wrap(async (req, res) => {
   const e = escapeHtml;
   const delivery = await Job.findOne({ order: o._id, type: 'delivery', status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean();
   const stage = o.stage || (o.status === 'received' ? 'received' : 'shelf');
-  const steps = [
-    ['Order received', true, ''],
-    ['In process', o.status !== 'received' || stage !== 'received', o.status === 'received' && stage !== 'received' ? STAGE_LABEL[stage] : ''],
-    ['Ready', ['ready', 'delivered'].includes(o.status), o.status === 'ready' && o.shelf ? `Shelf ${o.shelf}` : ''],
-  ];
+  // One line per station the order actually goes through: stations it skipped (an iron-only order skips washing) are left out.
+  const passed = new Set(o.history.map((h) => h.status));
+  const finished = ['ready', 'delivered'].includes(o.status);
+  const curIdx = STAGES.indexOf(stage);
+  const steps = [['Received', true, '']];
+  for (const k of STATIONS) {
+    const i = STAGES.indexOf(k);
+    const visited = passed.has(k) || stage === k;
+    if (k === 'drycleaning' && !visited) continue; // dry cleaning shows only for orders that use it
+    if (!visited && (finished || i < curIdx)) continue;
+    if (!visited && k === 'washing' && passed.has('drycleaning')) continue;
+    steps.push([STAGE_LABEL[k], visited && (finished || i <= curIdx), stage === k && !finished ? 'now' : '']);
+  }
+  steps.push(['Ready', finished, o.status === 'ready' && o.shelf ? `Shelf ${o.shelf}` : '']);
   if (delivery) steps.push(['Out for delivery', o.status === 'delivered' || delivery.status === 'assigned', delivery.assignedTo?.name && o.status !== 'delivered' ? `with ${delivery.assignedTo.name}` : '']);
   const handed = o.items.reduce((n, i) => n + Math.min(i.qty, i.deliveredQty || 0), 0);
   const pcs = o.items.reduce((n, i) => n + i.qty, 0);
@@ -1355,7 +1464,8 @@ app.get('/b/:token', wrap(async (req, res) => {
   const due = o.balancePaise > 0 && o.status !== 'cancelled';
   const online = due && integrations().payments ? `<a class="btn" href="/b/${e(o.token)}/pay">Pay ${rupees(o.balancePaise)} online</a><p class="mono small center">UPI, cards, net banking, wallets</p>` : '';
   const upi = due && s.upiId ? `<a class="btn ${online ? 'ghost' : ''}" href="${e(upiLink(s.upiId, s.shopName, o.balancePaise, o.orderNo))}">Pay ${rupees(o.balancePaise)} by UPI app</a>` : '';
-  const pay = (req.query.paid ? '<p class="okmsg" id="pay">Payment received. Thank you!</p>' : '')
+  const pay = (req.query.paid ? (o.balancePaise > 0 ? '<p class="okmsg" id="pay">Thank you! We are confirming your payment with the bank. This page will show the receipt in a minute.</p>' : '<p class="okmsg" id="pay">Payment received. Thank you!</p>') : '')
+    + (req.query.payfail ? '<p class="cancel" id="pay">The payment did not go through. Please try again, or pay by UPI or at the shop. If money left your account, show the bank message at the shop and we will sort it out.</p>' : '')
     + (req.query.payerr ? '<p class="cancel" id="pay">Online payment is not available right now. Please pay by UPI or at the shop.</p>' : '') + online + upi;
   const gst = o.gstPaise > 0 ? `<div class="line"><span>Taxable</span><span>${rupees(o.taxablePaise)}</span></div>
     <div class="line"><span>CGST ${o.gstRate / 2}% + SGST ${o.gstRate / 2}%</span><span>${rupees(o.gstPaise)}</span></div>` : '';
@@ -1369,6 +1479,8 @@ app.get('/b/:token', wrap(async (req, res) => {
         <div class="stars">${[5, 4, 3, 2, 1].map((n) => `<input type="radio" name="rating" id="r${n}" value="${n}" required><label for="r${n}" title="${n} star${n > 1 ? 's' : ''}">★</label>`).join('')}</div>
         <textarea name="comment" maxlength="300" placeholder="Anything we can do better? (optional)"></textarea><button class="btn">Send rating</button></form>`;
   const notes = o.notes ? `<p class="mono small notes">Garment notes: ${e(o.notes)}</p>` : '';
+  const MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', online: 'Online' };
+  const receipts = (o.payments || []).length ? `<div class="receipts"><b>Receipts</b>${o.payments.map((p) => `<a href="/b/${e(o.token)}/r/${e(p.receiptNo || '')}"><span>${e(p.receiptNo || '—')} · ${formatDate(p.at)} · ${MODE[p.mode] || e(p.mode)}</span><span>${rupees(p.amountPaise)}</span></a>`).join('')}</div>` : '';
   res.type('html').send(page(s, `Bill ${o.orderNo}`, `
     <div class="head"><div><div class="mono small">${o.gstPaise > 0 ? 'TAX INVOICE' : 'BILL'}</div><div class="no">${e(o.orderNo)}</div></div><span class="pill ${o.status}">${label}</span></div>
     <p class="mono small">${e(o.customerName)} · ${formatDate(o.createdAt)}<br>Ready by ${formatDate(o.dueDate)}</p>
@@ -1378,9 +1490,30 @@ app.get('/b/:token', wrap(async (req, res) => {
     <div class="tot"><span>Total</span><b>${rupees(o.totalPaise)}</b></div>
     <div class="line"><span>Paid</span><span>${rupees(o.paidPaise)}</span></div>
     <div class="line bal"><span>Balance</span><span>${rupees(o.balancePaise)}</span></div>
-    ${pay}<a class="btn ghost" href="/b/${e(o.token)}/pdf">Download PDF bill</a>
+    ${receipts}${pay}<a class="btn ghost" href="/b/${e(o.token)}/pdf">Download PDF bill</a>
     <a class="btn ghost" href="/my?ref=${e(o.orderNo)}">All my orders &amp; book a pickup</a>
     <p class="mono small foot">${e(s.shopName)}${s.address ? ' · ' + e(s.address) : ''}${s.phone ? ' · ' + e(s.phone) : ''}${o.gstin ? '<br>GSTIN ' + e(o.gstin) : ''}<br>${e(s.billFooter || '')}${live ? '<br>This page updates by itself.' : ''}</p>`, live));
+}));
+
+// A receipt for one payment: printable, and the same number the customer got on WhatsApp.
+app.get('/b/:token/r/:receiptNo', wrap(async (req, res) => {
+  const o = await findByToken(String(req.params.token));
+  const p = o?.payments?.find((x) => x.receiptNo && x.receiptNo === String(req.params.receiptNo));
+  const s = await shop();
+  res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+  if (!o || !p) return res.status(404).type('html').send(page(s, 'Receipt not found', '<p class="muted">This receipt link is not valid.</p>'));
+  const e = escapeHtml;
+  const MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', online: 'Paid online' };
+  res.type('html').send(page(s, `Receipt ${p.receiptNo}`, `
+    <div class="head"><div><div class="mono small">PAYMENT RECEIPT</div><div class="no">${e(p.receiptNo)}</div></div><span class="pill delivered">Paid</span></div>
+    <p class="mono small">${e(o.customerName)} · ${e(o.customerPhone)}<br>${new Date(p.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })}</p>
+    <div class="tot"><span>Amount received</span><b>${rupees(p.amountPaise)}</b></div>
+    <div class="line"><span>For bill</span><span>${e(o.orderNo)} (${rupees(o.totalPaise)})</span></div>
+    <div class="line"><span>Paid by</span><span>${MODE[p.mode] || e(p.mode)}${p.gatewayId ? ` · ref ${e(p.gatewayId)}` : ''}</span></div>
+    <div class="line"><span>Received by</span><span>${e(p.by?.name || '—')}</span></div>
+    <div class="line bal"><span>Balance on this bill</span><span>${rupees(o.balancePaise)}</span></div>
+    <a class="btn ghost" href="/b/${e(o.token)}">View bill &amp; tracking</a>
+    <p class="mono small foot">${e(s.shopName)}${s.address ? ' · ' + e(s.address) : ''}${s.phone ? ' · ' + e(s.phone) : ''}${o.gstin ? '<br>GSTIN ' + e(o.gstin) : ''}</p>`, false));
 }));
 
 // ---------- Android app (Play Store) support ----------
@@ -1468,7 +1601,7 @@ const brandMark = (s) => (s.logoAt ? `<img class="wordmark" src="/logo?v=${new D
   : isWashbae(s) ? `<img class="wordmark" src="/brand/washbae-wordmark.png" alt="${escapeHtml(s.shopName)}">` : `<span>${escapeHtml(s.shopName)}</span>`);
 function page(s, title, body, refresh = false, label = 'Bill &amp; tracking') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=9"></head>
+${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=10"></head>
 <body><main class="bill"><div class="brand">${brandMark(s)}<i>${label}</i></div>${body}${s.hours ? `<p class="mono small foot">Open ${escapeHtml(s.hours)}</p>` : ''}</main></body></html>`;
 }
 

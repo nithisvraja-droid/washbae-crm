@@ -206,7 +206,7 @@ a.tile:hover { border-color: var(--line-2); }
 .sw.on::after { left: 19px; }
 
 /* ---------- facility stations ---------- */
-.stages { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.stages { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .stages button { padding: 10px 2px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--surface); font-size: 12px; font-weight: 600; cursor: pointer; color: #334155; }
 .stages button.past { background: var(--pink-soft); border-color: var(--pink-line); color: var(--pink-ink); }
 .stages button.on { background: var(--pink); color: #fff; border-color: var(--pink); }
@@ -347,3 +347,5 @@ body.staging .top { top: 22px; }
 .loginlogo { display: block; width: min(300px, 80%); margin: 0 auto 18px; }
 @media (min-width: 1100px) { .brand .wordmark { height: 38px; } }
 .brand img.wordmark { border: 0; border-radius: 0; background: none; object-fit: contain; width: auto; }
+.plist { margin: 8px 0 0; padding-left: 18px; font-size: 14px; line-height: 1.5; }
+.plist a { color: var(--ink); }

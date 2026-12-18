@@ -97,7 +97,8 @@ const feedbackSchema = new Schema({ rating: { type: Number, min: 1, max: 5 }, co
 
 export const STATUSES = ['received', 'ready', 'delivered', 'cancelled'];
 // Facility stages an order moves through before it is ready. Reaching 'shelf' marks the order ready.
-export const STAGES = ['received', 'washing', 'drycleaning', 'ironing', 'packing', 'shelf'];
+export const STAGES = ['received', 'washing', 'drycleaning', 'drying', 'ironing', 'packing', 'shelf'];
+export const STATIONS = ['washing', 'drycleaning', 'drying', 'ironing', 'packing'];
 
 const orderSchema = new Schema(
   {
@@ -150,6 +151,7 @@ const jobSchema = new Schema(
   {
     jobNo: { type: String, required: true, unique: true },
     type: { type: String, enum: ['pickup', 'delivery'], required: true },
+    clientId: { type: String }, // set by the booking form so a retried or double-tapped booking is saved once
     customerName: { type: String, required: true, trim: true },
     customerPhone: { type: String, required: true, trim: true },
     address: { type: String, required: true, trim: true },
@@ -168,6 +170,7 @@ const jobSchema = new Schema(
 jobSchema.index({ status: 1, createdAt: -1 });
 jobSchema.index({ 'assignedTo.id': 1, status: 1 });
 jobSchema.index({ customerPhone: 1, status: 1 }); // customer portal bookings
+jobSchema.index({ clientId: 1 }, { unique: true, partialFilterExpression: { clientId: { $type: 'string' } } });
 
 // Customer accounts for the portal. Orders still carry the name and phone, so old orders work without one.
 const customerSchema = new Schema(
@@ -291,6 +294,16 @@ export const StockItem = model('StockItem', stockItemSchema);
 export const StockMove = model('StockMove', stockMoveSchema);
 export const TallyExport = model('TallyExport', tallyExportSchema);
 export const ErrorLog = model('ErrorLog', errorLogSchema);
+
+// Every message from the payment gateway, kept so each online payment can be matched to an order and a receipt.
+const paymentEventSchema = new Schema({
+  key: { type: String, required: true, unique: true }, // event + payment or link id: Razorpay retries are stored once
+  event: String, outcome: { type: String, enum: ['recorded', 'duplicate', 'unmatched', 'failed', 'expired', 'cancelled', 'other'] },
+  paymentId: String, linkId: String, orderId: String, orderNo: String, receiptNo: String, amountPaise: Number,
+  method: String, reason: String, via: { type: String, enum: ['webhook', 'return'] }, at: { type: Date, default: Date.now },
+});
+paymentEventSchema.index({ at: -1 });
+export const PaymentEvent = model('PaymentEvent', paymentEventSchema);
 
 // Atomic counters: two bills or receipts at the same moment never share a number.
 async function next(name) {

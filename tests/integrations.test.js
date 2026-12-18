@@ -15,8 +15,28 @@ const fake = (status, body, calls = []) => {
 
 test('everything is off until keys are set', async () => {
   clear();
-  assert.deepEqual(config(), { whatsapp: false, sms: false, payments: false, webhook: false, templatesManaged: false });
+  assert.deepEqual(config(), { whatsapp: false, sms: false, payments: false, paymentsMode: '', webhook: false, templatesManaged: false });
   assert.equal(otpEnabled(), false);
+});
+
+test('the test copy refuses live Razorpay keys but takes test keys', () => {
+  clear();
+  const was = process.env.APP_ENV;
+  try {
+    process.env.APP_ENV = 'staging';
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_abc'; process.env.RAZORPAY_KEY_SECRET = 's';
+    assert.equal(config().payments, false);
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_abc';
+    assert.equal(config().payments, true);
+    assert.equal(config().paymentsMode, 'test');
+    process.env.APP_ENV = 'production-like';
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_abc';
+    assert.equal(config().payments, true);
+  } finally { if (was === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = was; clear(); }
+});
+
+test('nothing is sent while WhatsApp is off', async () => {
+  clear();
   const r = await sendWhatsApp('9000000002', 'order_ready', ['A', 'WB-1', '₹0', 'x'], fake(200, {}));
   assert.equal(r.skipped, true);
 });

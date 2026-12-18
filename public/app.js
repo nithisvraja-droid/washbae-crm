@@ -15,8 +15,8 @@ const todayStart = () => {
 const pieces = (o) => (o.items || []).reduce((n, i) => n + (i.qty || 0), 0);
 const amountInput = (p) => (p / 100).toFixed(2).replace(/\.00$/, '');
 const STATUS = { received: 'In process', ready: 'Ready', delivered: 'Delivered', cancelled: 'Cancelled' };
-const STAGES = [['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['ironing', 'Ironing'], ['packing', 'Packing'], ['shelf', 'Shelf']];
-const STAGE_NAME = { received: 'Received', washing: 'Washing', drycleaning: 'Dry clean', ironing: 'Ironing', packing: 'Packing', shelf: 'On shelf' };
+const STAGES = [['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['drying', 'Drying'], ['ironing', 'Ironing'], ['packing', 'Packing'], ['shelf', 'Shelf']];
+const STAGE_NAME = { received: 'Received', washing: 'Washing', drycleaning: 'Dry clean', drying: 'Drying', ironing: 'Ironing', packing: 'Packing', shelf: 'On shelf' };
 const MODES = ['cash', 'upi', 'card'];
 const blankDraft = () => ({ gstin: '', name: '', phone: '', adv: '', mode: 'cash', discount: '', address: '', notes: '', verified: false });
 
@@ -96,6 +96,7 @@ function totals(gross, discount) {
 const SVG = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICON = {
   expenses: SVG('<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>'),
+  reconcile: SVG('<path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>'),
   cashbook: SVG('<path d="M4 5h13a3 3 0 0 1 3 3v11H7a3 3 0 0 1-3-3z"/><path d="M4 5v11M15 12h5"/>'),
   suppliers: SVG('<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="1.6"/><circle cx="17" cy="18" r="1.6"/>'),
   stock: SVG('<path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="M3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5"/>'),
@@ -132,7 +133,7 @@ function shell() {
   const menu = isOwner()
     ? ['#Operations', ['dashboard', 'Today', 'both'], ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'x'],
       '#Customers & money', ['customers', 'Customers', 'x'], ['dues', 'Dues', 'x'], '#Insights', ['analytics', 'Analytics', 'x'], ['reports', 'Reports', 'x'],
-      '#Accounts', ['expenses', 'Expenses', 'x'], ['cashbook', 'Cash & bank', 'x'], ['suppliers', 'Suppliers', 'x'], ['stock', 'Stock', 'x'], ['books', 'Books & GST', 'x'],
+      '#Accounts', ['expenses', 'Expenses', 'x'], ['cashbook', 'Cash & bank', 'x'], ['reconcile', 'Payments check', 'x'], ['suppliers', 'Suppliers', 'x'], ['stock', 'Stock', 'x'], ['books', 'Books & GST', 'x'],
       '#Admin', ['prices', 'Prices', 'x'], ['staff', 'Staff', 'x'], ['settings', 'Settings', 'x'], ['setup', 'Connect apps', 'x'], ['system', 'System health', 'x'], ['more', 'More', 'm']]
     : ['#Operations', ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'both'], ['dues', 'Dues', 'x'],
       '#Shop', ['expenses', 'Expenses', 'x'], ['stock', 'Stock', 'x'], ['more', 'More', 'm']];
@@ -153,7 +154,7 @@ $('#logout').onclick = () => act(async () => {
   location.hash = '#/login';
 });
 
-const OWNER_ONLY = ['system', 'dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'cashbook', 'suppliers', 'books'];
+const OWNER_ONLY = ['system', 'dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'cashbook', 'suppliers', 'books', 'reconcile'];
 async function route() {
   const [, page, arg] = location.hash.split('/');
   if (!state.user && page !== 'login') return (location.hash = '#/login');
@@ -161,7 +162,7 @@ async function route() {
   if (!isOwner() && OWNER_ONLY.includes(page)) return (location.hash = '#/new');
   shell();
   window.scrollTo(0, 0);
-  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system, racks };
+  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system, racks, reconcile };
   try { await (pages[page] || newBill)(); } catch (e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
@@ -394,7 +395,7 @@ async function drawList() {
 // ---------- one order ----------
 const historyText = (h) => {
   const what = h.status === 'received' ? 'Order received' : h.status === 'partial' ? 'Part handed over'
-    : ['washing', 'drycleaning', 'ironing', 'packing'].includes(h.status) ? `Moved to ${STAGE_NAME[h.status]}`
+    : ['washing', 'drycleaning', 'drying', 'ironing', 'packing'].includes(h.status) ? `Moved to ${STAGE_NAME[h.status]}`
       : `Marked ${(STATUS[h.status] || h.status).toLowerCase()}`;
   return `${what}${h.note ? ` (${h.note})` : ''}${h.by?.name ? ` · ${h.by.name}` : ''}`;
 };
@@ -652,7 +653,7 @@ async function tasks() {
 // ---------- facility board ----------
 async function facility() {
   const rows = await api('/api/facility');
-  const cols = [['received', 'Received'], ['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['ironing', 'Ironing'], ['packing', 'Packing']];
+  const cols = [['received', 'Received'], ['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['drying', 'Drying'], ['ironing', 'Ironing'], ['packing', 'Packing']];
   const mine = state.facMine && !isOwner();
   const inCol = (k) => rows.filter((o) => (o.stage || 'received') === k && (!mine || String(o.worker?.id) === String(state.user.id)));
   view.innerHTML = `
@@ -698,7 +699,7 @@ async function dashboard() {
   const byDay = Object.fromEntries(d.week.map((w) => [w._id, w]));
   const max = Math.max(1, ...d.week.map((w) => w.paise));
   const collected = d.collected.cashPaise + d.collected.upiPaise + (d.collected.cardPaise || 0);
-  const stageCols = [['received', 'Received'], ['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['ironing', 'Ironing'], ['packing', 'Packing']];
+  const stageCols = [['received', 'Received'], ['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['drying', 'Drying'], ['ironing', 'Ironing'], ['packing', 'Packing']];
   const maxStage = Math.max(1, ...Object.values(d.stages || {}));
   view.innerHTML = `
     <h1>Today at <b class="p">${esc(state.shop.shopName || 'Washbae')}</b></h1>
@@ -810,7 +811,7 @@ async function analytics() {
   const T = a.totals;
   const maxDay = Math.max(1, ...a.byDay.map((x) => x.paise));
   const maxSvc = Math.max(1, ...a.byService.map((x) => x.paise));
-  const STN = { washing: 'Washing', drycleaning: 'Dry clean', ironing: 'Ironing', packing: 'Packing' };
+  const STN = { washing: 'Washing', drycleaning: 'Dry clean', drying: 'Drying', ironing: 'Ironing', packing: 'Packing' };
   view.innerHTML = `
     <h1>business <b class="p">analytics</b></h1>
     <p class="kicker">${fmtDate(a.from + 'T12:00:00Z')} – ${fmtDate(a.to + 'T12:00:00Z')}</p>
@@ -1189,7 +1190,7 @@ function more() {
       ['analytics', 'Week & month analytics', 'Trends, services, staff performance, machines, ratings'],
       ['customers', 'Customers', 'Customer list, history, WhatsApp offers'],
       ['reports', 'Reports & exports', 'Daily collections, staff cash, Tally CSV'], ['prices', 'Price list', 'Prices and ready-by days'],
-      ['expenses', 'Expenses & purchases', 'Bills, suppliers, salaries, petty cash'], ['cashbook', 'Cash & bank', 'Balances, daily cash count, deposits'],
+      ['expenses', 'Expenses & purchases', 'Bills, suppliers, salaries, petty cash'], ['cashbook', 'Cash & bank', 'Balances, daily cash count, deposits'], ['reconcile', 'Payments check', 'Every payment matched to a bill and receipt'],
       ['suppliers', 'Suppliers', 'Who you buy from and what you owe'], ['stock', 'Stock', 'Detergent, covers, hangers and other supplies'],
       ['books', 'Books, GST & Tally', 'Profit & loss, GST returns, Tally export'],
       ['staff', 'Staff', 'Add staff, PINs, discount permission'], ['settings', 'Shop settings', 'GST, UPI, bill details, booking link'], ['system', 'System health', 'Backups, storage, problems']]
@@ -1381,6 +1382,37 @@ async function suppliers() {
   $$('[data-bills]').forEach((b) => { b.onclick = () => { state.eFilter = { supplier: b.dataset.bills, unpaid: true }; state.bPeriod = 'fy'; location.hash = '#/expenses'; }; });
   $$('[data-all]').forEach((b) => { b.onclick = () => { state.eFilter = { supplier: b.dataset.all }; state.bPeriod = 'fy'; location.hash = '#/expenses'; }; });
   $$('[data-act]').forEach((b) => { b.onclick = () => act(async () => { await api(`/api/suppliers/${b.dataset.act}`, { method: 'PATCH', body: { active: b.dataset.on === '1' } }); await suppliers(); }); });
+}
+
+async function reconcile() {
+  const day = state.rcDay || ymd();
+  const r = await api(`/api/reconcile?date=${day}`);
+  const MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', online: 'Online' };
+  const ok = r.problems.length === 0;
+  const onlineOk = r.online.gateway === r.online.matched;
+  view.innerHTML = `
+    <h1>Payments <b class="p">check</b></h1>
+    <p class="kicker">${fmtDate(day)}${day === ymd() ? ' · today' : ''} · every payment matched to a bill and a receipt</p>
+    <div class="card"><label for="rcd">Day</label><input id="rcd" type="date" max="${ymd()}" value="${day}"></div>
+    <div class="card" style="border-color:${ok ? 'var(--line)' : 'var(--warn)'}"><b>${ok ? 'Everything matches.' : `${r.problems.length} thing${r.problems.length > 1 ? 's' : ''} to look at`}</b>
+      ${ok ? '<p class="mono muted" style="font-size:13px;margin:6px 0 0">Every payment has a bill and a receipt number, and no online payment is missing.</p>'
+    : `<ul class="plist">${r.problems.map((p) => `<li>${p.token ? `<a href="/b/${esc(p.token)}" target="_blank" rel="noopener">${esc(p.text)}</a>` : esc(p.text)}</li>`).join('')}</ul>`}</div>
+    <div class="tiles">
+      <div class="tile"><div class="k">Received</div><div class="v">${rupees(r.total)}</div><div class="s">${r.count} receipt${r.count === 1 ? '' : 's'}</div></div>
+      ${Object.entries(MODE).map(([k, t]) => `<div class="tile"><div class="k">${t}</div><div class="v">${rupees(r.totals[k] || 0)}</div></div>`).join('')}
+      <div class="tile"><div class="k">Online, gateway vs bills</div><div class="v" style="color:${onlineOk ? 'inherit' : 'var(--warn)'}">${r.online.matched} / ${r.online.gateway}</div><div class="s">${r.online.failed.length} failed · ${r.online.expired} expired links</div></div>
+      <div class="tile"><div class="k">Cash drawer</div><div class="v">${r.cashClose ? (r.cashClose.differencePaise ? `${r.cashClose.differencePaise > 0 ? '+' : ''}${rupees(r.cashClose.differencePaise)}` : 'Matched') : 'Not closed'}</div><div class="s">${r.cashClose ? `counted ${rupees(r.cashClose.countedPaise)}` : '<a href="#/cashbook">close it in Cash &amp; bank</a>'}</div></div>
+    </div>
+    <h2>Every payment · ${r.count}</h2>
+    <div class="card">${r.payments.length ? `<table class="tbl"><tr><th>Receipt</th><th>Bill</th><th>Mode</th><th class="r">Amount</th></tr>
+      ${r.payments.map((p) => `<tr><td><a href="/b/${esc(p.token)}/r/${esc(p.receiptNo || '')}" target="_blank" rel="noopener" class="mono">${esc(p.receiptNo || '—')}</a><br><small class="muted">${new Date(p.at).toLocaleTimeString('en-IN', { ...IST, hour: 'numeric', minute: '2-digit' })} · ${esc(p.by || '')}</small></td>
+        <td>${esc(p.orderNo)}<br><small class="muted">${esc(p.customerName)}${p.balancePaise > 0 ? ` · ${rupees(p.balancePaise)} still due` : ''}</small></td>
+        <td><span class="pill ${p.mode === 'cash' ? 'received' : 'delivered'}">${MODE[p.mode] || esc(p.mode)}</span></td><td class="r">${rupees(p.amountPaise)}</td></tr>`).join('')}</table>` : none('No payments this day.')}</div>
+    ${r.online.failed.length ? `<h2>Failed online payments · ${r.online.failed.length}</h2><div class="card"><table class="tbl"><tr><th>Time</th><th>Bill</th><th>Why</th><th class="r">Amount</th></tr>
+      ${r.online.failed.map((f) => `<tr><td class="mono">${new Date(f.at).toLocaleTimeString('en-IN', { ...IST, hour: 'numeric', minute: '2-digit' })}</td><td>${esc(f.orderNo || '—')}</td><td>${esc(f.reason || '')}${f.method ? ` <small class="muted">(${esc(f.method)})</small>` : ''}</td><td class="r">${rupees(f.amountPaise || 0)}</td></tr>`).join('')}</table>
+      <p class="mono muted" style="font-size:12px;margin:8px 0 0">No money is recorded for these. The customer can try again from the bill link.</p></div>` : ''}
+    ${r.givenUnpaid.length ? `<h2>Given out with money still due · ${r.givenUnpaid.length}</h2><div class="card"><table class="tbl">${r.givenUnpaid.map((o) => `<tr><td><a href="/b/${esc(o.token)}" target="_blank" rel="noopener">${esc(o.orderNo)}</a></td><td>${esc(o.customerName)}</td><td class="r">${rupees(o.balancePaise)}</td></tr>`).join('')}</table></div>` : ''}`;
+  $('#rcd').onchange = (e) => { state.rcDay = e.target.value; reconcile(); };
 }
 
 async function cashbook() {

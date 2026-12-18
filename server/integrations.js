@@ -11,13 +11,20 @@ let stored = {};
 export const setStoredKeys = (k) => { stored = k || {}; };
 const env = (k) => String(process.env[k] || stored[k] || '').trim();
 export const keySource = (k) => (String(process.env[k] || '').trim() ? 'render' : String(stored[k] || '').trim() ? 'app' : null);
+// Automated tests (APP_ENV=test only) point both services at a local fake so a full run sends nothing real.
+const TEST = process.env.APP_ENV === 'test';
+const WA_BASE = TEST && process.env.FAKE_API_BASE ? `${process.env.FAKE_API_BASE}/graph` : 'https://graph.facebook.com';
+const RZP_BASE = TEST && process.env.FAKE_API_BASE ? `${process.env.FAKE_API_BASE}/razorpay/v1` : 'https://api.razorpay.com/v1';
 export const KEY_NAMES = ['WA_TOKEN', 'WA_PHONE_ID', 'WA_BUSINESS_ID', 'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET', 'MSG91_AUTH_KEY', 'MSG91_OTP_TEMPLATE_ID'];
 export const SECRET_KEYS = new Set(['WA_TOKEN', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET', 'MSG91_AUTH_KEY']);
 
 export const config = () => ({
   whatsapp: !!(env('WA_TOKEN') && env('WA_PHONE_ID')),
   sms: !!(env('MSG91_AUTH_KEY') && env('MSG91_OTP_TEMPLATE_ID')),
-  payments: !!(env('RAZORPAY_KEY_ID') && env('RAZORPAY_KEY_SECRET')),
+  // The test copy (APP_ENV=staging) only takes Razorpay test keys, so no real money can move there.
+  payments: !!(env('RAZORPAY_KEY_ID') && env('RAZORPAY_KEY_SECRET'))
+    && !(['staging', 'test'].includes(process.env.APP_ENV) && /^rzp_live_/.test(env('RAZORPAY_KEY_ID'))),
+  paymentsMode: /^rzp_test_/.test(env('RAZORPAY_KEY_ID')) ? 'test' : env('RAZORPAY_KEY_ID') ? 'live' : '',
   webhook: !!env('RAZORPAY_WEBHOOK_SECRET'),
   templatesManaged: !!(env('WA_TOKEN') && env('WA_BUSINESS_ID')),
 });
@@ -45,7 +52,7 @@ export function templateDefinition(kind) {
 }
 
 const graph = async (path, { method = 'GET', body } = {}, fetchImpl = fetch) => {
-  const r = await fetchImpl(`https://graph.facebook.com/${env('WA_API_VERSION') || 'v23.0'}/${path}`, {
+  const r = await fetchImpl(`${WA_BASE}/${env('WA_API_VERSION') || 'v23.0'}/${path}`, {
     method, headers: { Authorization: `Bearer ${env('WA_TOKEN')}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(15000),
   });
@@ -117,7 +124,7 @@ export function waPayload(phone, kind, params) {
 
 export async function sendWhatsApp(phone, kind, params, fetchImpl = fetch) {
   if (!config().whatsapp) return { ok: false, skipped: true, error: 'WhatsApp is not set up' };
-  const url = `https://graph.facebook.com/${env('WA_API_VERSION') || 'v23.0'}/${env('WA_PHONE_ID')}/messages`;
+  const url = `${WA_BASE}/${env('WA_API_VERSION') || 'v23.0'}/${env('WA_PHONE_ID')}/messages`;
   try {
     const r = await fetchImpl(url, {
       method: 'POST',
@@ -167,7 +174,7 @@ const sameHex = (a, b) => {
 const rzpAuth = () => `Basic ${Buffer.from(`${env('RAZORPAY_KEY_ID')}:${env('RAZORPAY_KEY_SECRET')}`).toString('base64')}`;
 
 async function rzp(path, { method = 'GET', body } = {}, fetchImpl = fetch) {
-  const r = await fetchImpl(`https://api.razorpay.com/v1${path}`, {
+  const r = await fetchImpl(`${RZP_BASE}${path}`, {
     method, headers: { Authorization: rzpAuth(), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(15000),
   });
