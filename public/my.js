@@ -116,6 +116,7 @@ async function account() {
 
     <h2>Book a pickup</h2>
     <form class="card" id="book">
+      ${p.name ? '' : '<div class="field"><label for="bname">Your name</label><input id="bname" type="text" maxlength="60" autocomplete="name" required></div>'}
       <div class="field"><label for="baddr">Pickup address</label>
         ${p.addresses.length ? `<select id="bsel">${p.addresses.map((a, i) => `<option value="${i}">${esc(a)}</option>`).join('')}<option value="new">+ New address</option></select>` : ''}
         <textarea id="baddr" maxlength="200" placeholder="Door no, street, area, landmark" class="${p.addresses.length ? 'hidden' : ''}" style="margin-top:8px"></textarea></div>
@@ -164,8 +165,9 @@ async function account() {
     $('#berr').textContent = '';
     const address = sel && sel.value !== 'new' ? p.addresses[Number(sel.value)] : $('#baddr').value;
     try {
-      const r = await api('/api/my/book', { method: 'POST', body: { address, slot: `${$('#bday').value}, ${$('#btime').value}`, notes: $('#bnotes').value, clientId: bookId } });
-      if (!sel && address.trim() && !p.addresses.includes(address.trim())) await api('/api/my/profile', { method: 'PATCH', body: { addresses: [address.trim()] } }).catch(() => {});
+      const r = await api('/api/my/book', { method: 'POST', body: { name: $('#bname')?.value || undefined, address, slot: `${$('#bday').value}, ${$('#btime').value}`, notes: $('#bnotes').value, clientId: bookId } });
+      const nm = $('#bname')?.value.trim();
+      if ((!sel && address.trim() && !p.addresses.includes(address.trim())) || nm) await api('/api/my/profile', { method: 'PATCH', body: { ...(address.trim() && !p.addresses.includes(address.trim()) ? { addresses: [address.trim()] } : {}), ...(nm ? { name: nm } : {}) } }).catch(() => {});
       toast(r.duplicate ? `You already have pickup ${r.jobNo} booked` : `Pickup ${r.jobNo} booked`);
       await account();
     } catch (x) { $('#berr').textContent = x.message; btn.disabled = false; }

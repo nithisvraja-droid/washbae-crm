@@ -46,12 +46,14 @@ test('customer logs in with the WhatsApp code and books from their account', asy
 
   await page.locator('#code').fill(code);
   await page.locator('#go').click();
-  await expect(page.getByRole('heading', { name: /Hi/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^hi/i })).toBeVisible();
+  await page.locator('#bname').fill('Account Tester');
 
   const addr = page.locator('#baddr');
   if (await addr.isVisible()) await addr.fill('5 Account Street, Erode');
   const book = page.locator('#book button.primary');
   await book.dblclick();
   await expect(page.getByText(/Pickup J-\d{4}/).first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: /hi Account/i })).toBeVisible();
   await expect.poll(async () => (await messages(request, phone, 'wb_pickup_confirmed')).length).toBe(1);
 });
