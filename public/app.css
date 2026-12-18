@@ -517,3 +517,5 @@ main:has(.loginwrap) { max-width: none; padding: 0; }
 .bars i { background: #e4ddd0; }
 .bars div { justify-content: flex-end; }
 .bars i { max-height: calc(100% - 22px); }
+body.shell .nav { scrollbar-width: none; }
+body.shell .nav::-webkit-scrollbar { display: none; }
