@@ -4,12 +4,13 @@ import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import mongoose from 'mongoose';
 import QRCode from 'qrcode';
+import { audit, verifyAudit, redact } from './audit.js';
 import { createHmac, randomBytes, randomInt, timingSafeEqual, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import {
-  User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, PaymentEvent, STAGES, STATIONS, nextOrderNo, nextReceiptNo, nextJobNo, getSettings, seedPrices,
+  User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, PaymentEvent, AuditLog, Issue, ISSUE_TOPICS, nextIssueNo, STAGES, STATIONS, nextOrderNo, nextReceiptNo, nextRefundNo, nextJobNo, getSettings, seedPrices,
 } from './models.js';
 import {
   InputError, expandRacks, normalizePhone, priceItems, computeTotals, dueDate, istDayRange, istDateRange, istYmd, rupees, formatDate,
@@ -22,7 +23,7 @@ import { gstin as checkGstin } from './accounts.js';
 import { EJSON } from 'bson';
 import { newSecret, verify as verifyTotp, otpauthUrl, newBackupCodes } from './totp.js';
 import {
-  config as integrations, otpEnabled, sendWhatsApp, sendOtp, createPaymentLink, fetchPaymentLink, verifyLinkCallback, verifyWebhook,
+  config as integrations, otpEnabled, sendWhatsApp, sendOtp, createPaymentLink, fetchPaymentLink, createRefund, verifyLinkCallback, verifyWebhook,
   setStoredKeys, keySource, KEY_NAMES, SECRET_KEYS, templateStatus, createTemplates, sendTestWhatsApp, testRazorpay,
 } from './integrations.js';
 async function loadKeys() {
@@ -88,6 +89,29 @@ const me = (req) => ({ id: req.user._id, name: req.user.name });
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
+
+// ---------- response times ----------
+// Per API route: how many calls, the typical (median) and slow (95th percentile) time over the last 300 calls,
+// and server errors. Requests slower than 3 s are written to the error log. Shown on System health.
+const timing = new Map();
+const started = Date.now();
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/') && !req.path.startsWith('/b/')) return next();
+  const t0 = process.hrtime.bigint();
+  res.on('finish', () => {
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    const key = `${req.method} ${req.baseUrl || ''}${req.route?.path || (req.path.startsWith('/b/') ? '/b/:token' : req.path)}`;
+    const t = timing.get(key) || { n: 0, errors: 0, recent: [] };
+    t.n += 1;
+    if (res.statusCode >= 500) t.errors += 1;
+    t.recent.push(ms);
+    if (t.recent.length > 300) t.recent.shift();
+    timing.set(key, t);
+    if (ms > 3000) ErrorLog.create({ source: 'server', message: `Slow request: ${Math.round(ms)} ms`, where: key.slice(0, 120), user: req.user?.name }).catch(() => {});
+  });
+  next();
+});
+const pct = (arr, p) => { if (!arr.length) return 0; const a = [...arr].sort((x, y) => x - y); return Math.round(a[Math.min(a.length - 1, Math.floor(p * a.length))]); };
 app.use(compression());
 app.use(express.json({ limit: '100kb', verify: (req, res, buf) => { if (req.url.startsWith('/api/razorpay/')) req.rawBody = buf.toString('utf8'); } }));
 app.use(express.urlencoded({ extended: false, limit: '5kb' }));
@@ -98,6 +122,8 @@ app.use(wrap(async (req, res, next) => {
       "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
+    'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(), payment=()',
+    ...(PROD ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
   });
   await shop();
   const [id] = String(req.cookies.wb || '').split('.');
@@ -108,6 +134,83 @@ app.use(wrap(async (req, res, next) => {
   // Customer portal login: phone + signature, kept apart from the staff cookie.
   const [cp, cs] = String(req.cookies.wc || '').split('.');
   if (cp && cs && /^\d{10}$/.test(cp) && same(cs, custSig(cp))) req.customer = cp;
+  next();
+}));
+
+
+// ---------- audit trail: every change made through the app is written down ----------
+// Each change made through the API gets one audit entry: who, when, from where, what it was before and after.
+// Logins, online payments and refunds add their own entries with more detail.
+const ACTIONS = {
+  'POST /api/orders': ['Bill created', 'money'], 'PATCH /api/orders/:id': ['Bill edited', 'money'],
+  'POST /api/orders/:id/payments': ['Payment received', 'money'], 'POST /api/orders/:id/refunds': ['Refund given', 'money'],
+  'POST /api/orders/:id/cancel': ['Bill cancelled', 'money'], 'POST /api/orders/:id/status': ['Order status changed', 'order'],
+  'POST /api/orders/:id/stage': ['Order moved to a station', 'order'], 'POST /api/orders/:id/handover': ['Pieces handed over', 'order'],
+  'POST /api/orders/:id/worker': ['Worker assigned to order', 'order'], 'POST /api/orders/late/notify': ['Late-order messages sent', 'order'],
+  'POST /api/jobs': ['Pickup/delivery created', 'order'], 'POST /api/jobs/:id/assign': ['Pickup/delivery assigned', 'order'], 'POST /api/jobs/:id/close': ['Pickup/delivery closed', 'order'],
+  'POST /api/dues/remind': ['Payment reminders sent', 'money'],
+  'POST /api/expenses': ['Expense recorded', 'money'], 'POST /api/expenses/:id/pay': ['Supplier bill paid', 'money'], 'POST /api/expenses/:id/void': ['Expense cancelled', 'money'],
+  'POST /api/cash-entries': ['Cash/bank entry', 'money'], 'POST /api/cash-entries/:id/void': ['Cash/bank entry cancelled', 'money'], 'POST /api/cash-close': ['Cash drawer closed', 'money'],
+  'POST /api/suppliers': ['Supplier added', 'setup'], 'PATCH /api/suppliers/:id': ['Supplier changed', 'setup'],
+  'POST /api/stock': ['Stock item added', 'setup'], 'POST /api/stock/:id/move': ['Stock moved', 'other'],
+  'POST /api/prices': ['Price added', 'setup'], 'PATCH /api/prices/:id': ['Price changed', 'setup'],
+  'POST /api/staff': ['Staff added', 'security'], 'PATCH /api/staff/:id': ['Staff changed', 'security'],
+  'PATCH /api/settings': ['Shop settings changed', 'setup'], 'POST /api/settings/logo': ['Logo changed', 'setup'], 'DELETE /api/settings/logo': ['Logo removed', 'setup'],
+  'PATCH /api/setup': ['WhatsApp/payment keys changed', 'security'], 'POST /api/backup-key': ['Backup key changed', 'security'],
+  'POST /api/2fa/enable': ['2-step login turned on', 'security'], 'POST /api/2fa/disable': ['2-step login turned off', 'security'],
+  'PATCH /api/books/settings': ['Books settings changed', 'setup'], 'POST /api/customers/import': ['Customers imported', 'customer'],
+  'POST /api/issues/:id': ['Customer issue updated', 'customer'],
+  'POST /api/public/book': ['Pickup booked by customer', 'customer'], 'POST /api/my/book': ['Pickup booked by customer', 'customer'],
+  'PATCH /api/my/profile': ['Customer changed profile', 'customer'], 'POST /api/my/delete': ['Customer deleted account', 'security'],
+  'POST /api/my/feedback': ['Customer rated an order', 'customer'], 'POST /api/my/issues': ['Customer reported a problem', 'customer'],
+  'GET /api/export/backup.json': ['Full backup downloaded', 'security'], 'GET /api/export/:type': ['Data exported', 'security'],
+  'GET /api/books/tally.xml': ['Tally export downloaded', 'security'], 'GET /api/books/gst.csv': ['GST export downloaded', 'security'],
+};
+const SKIP_AUDIT = /^\/api\/(login|logout|my\/otp|my\/verify|my\/login|my\/logout|client-error|razorpay\/webhook|2fa\/setup|setup\/(whatsapp|razorpay)\/test)/;
+const pickOrder = (o) => o && ({ orderNo: o.orderNo, status: o.status, stage: o.stage, shelf: o.shelf, worker: o.worker?.name,
+  items: (o.items || []).map((i) => `${i.qty}× ${i.name} ${rupees(i.linePaise)}${i.deliveredQty ? ` (${i.deliveredQty} given)` : ''}`),
+  discountPaise: o.discountPaise || 0, totalPaise: o.totalPaise, paidPaise: o.paidPaise, balancePaise: o.balancePaise,
+  payments: (o.payments || []).map((p) => `${p.receiptNo || '—'} ${rupees(p.amountPaise)} ${p.mode}`), cancelReason: o.cancelReason });
+const PICK = {
+  orders: [Order, pickOrder],
+  staff: [User, (u) => u && ({ name: u.name, role: u.role, active: u.active, canDiscount: u.canDiscount, canEdit: u.canEdit })],
+  prices: [Price, (p) => p && ({ group: p.group, name: p.name, pricePaise: p.pricePaise, days: p.days, active: p.active })],
+  jobs: [Job, (j) => j && ({ jobNo: j.jobNo, type: j.type, status: j.status, slot: j.slot, assignedTo: j.assignedTo?.name })],
+};
+const changed = (a, b) => {
+  if (!a || !b) return { before: a || undefined, after: b || undefined };
+  const before = {}, after = {};
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) { before[k] = a[k]; after[k] = b[k]; }
+  }
+  return { before, after };
+};
+app.use(wrap(async (req, res, next) => {
+  const isExport = req.method === 'GET' && /^\/api\/(export\/|books\/(tally\.xml|gst\.csv))/.test(req.path);
+  if (!req.path.startsWith('/api/') || (req.method === 'GET' && !isExport) || SKIP_AUDIT.test(req.path)) return next();
+  if (isExport && req.query.preview) return next();
+  const m = req.path.match(/^\/api\/(orders|staff|prices|jobs)\/([a-f0-9]{24})(?:\/|$)/);
+  let before = null;
+  if (m && PICK[m[1]]) before = PICK[m[1]][1](await PICK[m[1]][0].findById(m[2]).lean());
+  let body;
+  const json = res.json.bind(res);
+  res.json = (data) => { body = data; return json(data); };
+  res.on('finish', () => {
+    if (res.statusCode >= 400) return;
+    const route = `${req.method} ${req.baseUrl || ''}${req.route?.path || req.path}`;
+    const [label, kind] = ACTIONS[route] || [route, 'other'];
+    const after = m && PICK[m[1]] && body && !Array.isArray(body) ? PICK[m[1]][1](body) : route === 'POST /api/orders' ? pickOrder(body) : undefined;
+    const diff = before ? changed(before, after) : { after: after || (req.method === 'GET' ? undefined : redact(req.body)) };
+    const lastPay = body?.payments?.at?.(-1);
+    let summary = '';
+    if (route === 'POST /api/orders/:id/payments' && lastPay) summary = `${rupees(lastPay.amountPaise)} ${lastPay.mode} · receipt ${lastPay.receiptNo}`;
+    else if (route === 'POST /api/orders' && body) summary = `${rupees(body.totalPaise)} for ${body.customerName}${lastPay ? ` · paid ${rupees(lastPay.amountPaise)} ${lastPay.mode}, receipt ${lastPay.receiptNo}` : ''}`;
+    else if (req.body?.reason) summary = `Reason: ${String(req.body.reason).slice(0, 200)}`;
+    else if (isExport) summary = req.originalUrl.slice(0, 200);
+    const by = req.user ? { id: req.user._id, name: req.user.name, role: req.user.role }
+      : req.byKey ? { name: 'nightly backup job', role: 'system' } : req.customer ? { name: `customer ${req.customer}`, role: 'customer' } : { name: 'public', role: 'public' };
+    audit({ action: label, kind, by, ip: req.ip, ref: body?.orderNo || body?.jobNo || body?.no || before?.orderNo || before?.jobNo || before?.name || '', summary, ...diff });
+  });
   next();
 }));
 
@@ -146,8 +249,16 @@ function view(o, req) {
 async function notify(kind, phone, params, ref) {
   const s = await shop();
   if (!integrations().whatsapp || s.autoWhatsApp === false) return null;
-  const r = await sendWhatsApp(phone, kind, params);
-  await Notice.create({ kind, phone, ref, ok: r.ok, error: r.error }).catch(() => {});
+  // A message that failed because of the network or a busy WhatsApp server is tried again after 20 s and 2 min.
+  // Messages WhatsApp refused (wrong number, template problem) are not retried. Login codes are never retried late.
+  let r = await sendWhatsApp(phone, kind, params);
+  for (const wait of kind === 'otp' ? [] : [20_000, 120_000]) {
+    if (r.ok || !r.retry) break;
+    await new Promise((ok) => setTimeout(ok, process.env.APP_ENV === 'test' ? 50 : wait));
+    r = await sendWhatsApp(phone, kind, params);
+    if (r.ok) r.retried = true;
+  }
+  await Notice.create({ kind, phone, ref, ok: r.ok, error: r.error || (r.retried ? 'sent on retry' : undefined) }).catch(() => {});
   if (!r.ok) console.error(`WhatsApp ${kind} to ${phone} failed: ${r.error}`);
   return r;
 }
@@ -186,12 +297,18 @@ const publicShop = (s) => ({
 app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const pin = String(req.body?.pin || '').trim();
   const u = pin && pin.length <= 20 ? await User.findOne({ pinKey: pinKey(pin), active: true }).lean() : null;
-  if (!u) return res.status(401).json({ error: 'Wrong PIN' });
+  const who = (x) => ({ id: x._id, name: x.name, role: x.role });
+  if (!u) {
+    audit({ action: 'Staff login failed (wrong PIN)', kind: 'security', ip: req.ip, ok: false, summary: String(req.get('user-agent') || '').slice(0, 120) });
+    return res.status(401).json({ error: 'Wrong PIN' });
+  }
   if (u.totpOn && process.env.DISABLE_2FA !== '1') {
+    audit({ action: 'Staff PIN accepted, waiting for 2-step code', kind: 'security', by: who(u), ip: req.ip });
     // PIN is right; the authenticator code comes next. The ticket is valid for 5 minutes.
     const exp = Date.now() + 5 * 60000;
     return res.json({ need2fa: true, ticket: `${u._id}.${exp}.${hmac(`2fa|${u._id}|${exp}`)}` });
   }
+  audit({ action: 'Staff logged in', kind: 'security', by: who(u), ip: req.ip, summary: String(req.get('user-agent') || '').slice(0, 120) });
   res.cookie('wb', sign(u), COOKIE).json({ role: u.role });
 }));
 const sha = (v) => createHash('sha256').update(String(v)).digest('hex');
@@ -207,7 +324,11 @@ app.post('/api/login/2fa', rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10),
   if (step !== null) await User.updateOne({ _id: u._id }, { $set: { totpLastStep: step } });
   else if (/^[0-9a-f]{4}-?[0-9a-f]{4}$/.test(code) && (u.backupCodes || []).includes(sha(code.replace('-', '').replace(/^(.{4})/, '$1-')))) {
     await User.updateOne({ _id: u._id }, { $pull: { backupCodes: sha(code.replace('-', '').replace(/^(.{4})/, '$1-')) } });
-  } else return res.status(401).json({ error: 'Wrong code. Use the 6-digit code from your authenticator app.' });
+  } else {
+    audit({ action: 'Staff 2-step code wrong', kind: 'security', by: { id: u._id, name: u.name, role: u.role }, ip: req.ip, ok: false });
+    return res.status(401).json({ error: 'Wrong code. Use the 6-digit code from your authenticator app.' });
+  }
+  audit({ action: step !== null ? 'Staff logged in (2-step)' : 'Staff logged in with a backup code', kind: 'security', by: { id: u._id, name: u.name, role: u.role }, ip: req.ip });
   res.cookie('wb', sign(u), COOKIE).json({ role: u.role });
 }));
 // Set up, confirm and turn off two-step login for yourself.
@@ -234,11 +355,14 @@ app.post('/api/2fa/disable', needLogin, wrap(async (req, res) => {
   await User.updateOne({ _id: u._id }, { $set: { totpOn: false }, $unset: { totpSecret: 1, totpLastStep: 1, backupCodes: 1, totpPending: 1 } });
   res.json({ ok: true });
 }));
-app.post('/api/logout', (req, res) => res.clearCookie('wb', COOKIE).json({ ok: true }));
+app.post('/api/logout', (req, res) => {
+  if (req.user) audit({ action: 'Staff logged out', kind: 'security', by: { id: req.user._id, name: req.user.name, role: req.user.role }, ip: req.ip });
+  res.clearCookie('wb', COOKIE).json({ ok: true });
+});
 app.get('/api/session', wrap(async (req, res) => {
   const u = req.user;
   res.json({
-    user: u ? { id: u._id, name: u.name, role: u.role, canDiscount: u.role === 'owner' || u.canDiscount, twoStep: Boolean(u.totpOn) } : null,
+    user: u ? { id: u._id, name: u.name, role: u.role, canDiscount: u.role === 'owner' || u.canDiscount, canEdit: u.role === 'owner' || Boolean(u.canEdit), twoStep: Boolean(u.totpOn) } : null,
     role: u?.role || null,
     shop: publicShop(await shop()),
   });
@@ -318,7 +442,7 @@ const validPin = (p) => {
   if (!/^\d{4,8}$/.test(s)) throw new InputError('PIN must be 4 to 8 digits');
   return s;
 };
-const staffView = (u) => ({ _id: u._id, name: u.name, role: u.role, canDiscount: u.canDiscount, active: u.active, builtIn: u.builtIn });
+const staffView = (u) => ({ _id: u._id, name: u.name, role: u.role, canDiscount: u.canDiscount, canEdit: Boolean(u.canEdit), active: u.active, builtIn: u.builtIn });
 app.get('/api/staff', needLogin, needOwner, wrap(async (req, res) => {
   res.json((await User.find().sort({ role: 1, name: 1 }).lean()).map(staffView));
 }));
@@ -326,7 +450,7 @@ app.post('/api/staff', needLogin, needOwner, wrap(async (req, res) => {
   const name = text(req.body?.name, 40, 'a name', true);
   const pin = validPin(req.body?.pin);
   if (await User.exists({ pinKey: pinKey(pin) })) throw new InputError('That PIN is already used. Pick another.');
-  const u = await User.create({ name, pinKey: pinKey(pin), role: 'staff', canDiscount: Boolean(req.body?.canDiscount) });
+  const u = await User.create({ name, pinKey: pinKey(pin), role: 'staff', canDiscount: Boolean(req.body?.canDiscount), canEdit: Boolean(req.body?.canEdit) });
   res.status(201).json(staffView(u));
 }));
 app.patch('/api/staff/:id', needLogin, needOwner, wrap(async (req, res) => {
@@ -335,6 +459,7 @@ app.patch('/api/staff/:id', needLogin, needOwner, wrap(async (req, res) => {
   const b = req.body || {};
   if (b.name !== undefined) u.name = text(b.name, 40, 'a name', true);
   if (b.canDiscount !== undefined) u.canDiscount = Boolean(b.canDiscount);
+  if (b.canEdit !== undefined) u.canEdit = Boolean(b.canEdit);
   if (b.active !== undefined) {
     if (u.role === 'owner' && !b.active) throw new InputError("The owner account can't be switched off");
     u.active = Boolean(b.active);
@@ -643,6 +768,87 @@ app.post('/api/orders/:id/stage', needLogin, wrap(async (req, res) => {
   res.json(view(o, req));
 }));
 
+// Change a saved bill: items, quantities, discount, notes. Owner, or staff the owner allowed.
+// Always needs a reason; the old and new bill go into the activity log. Prices of items already on the
+// bill stay as billed. A bill can't drop below what was paid: give a refund first.
+app.patch('/api/orders/:id', needLogin, wrap(async (req, res) => {
+  if (!(req.user.role === 'owner' || req.user.canEdit)) return res.status(403).json({ error: 'You are not allowed to change saved bills. Ask the owner.' });
+  const b = req.body || {};
+  const reason = text(b.reason, 200, 'why the bill is being changed', true);
+  const o = await Order.findById(oid(req.params.id)).lean();
+  if (!o) throw new InputError('Order not found');
+  if (!['received', 'ready'].includes(o.status)) throw new InputError('Delivered or cancelled bills cannot be changed');
+  const s = await shop();
+  const list = (await Price.find({ active: true }).lean()).map((p) => ({ ...p, code: String(p._id) }));
+  for (const it of o.items) { // keep the billed price for items already on the bill
+    const cur = list.find((p) => p.code === it.code);
+    const [name, group] = String(it.name).split(' – ');
+    if (cur) cur.pricePaise = it.unitPaise; else list.push({ code: it.code, name, group: group || it.service || '', pricePaise: it.unitPaise, days: 0 });
+  }
+  const { items, totalPaise: grossPaise } = priceItems(b.items, list);
+  items.forEach((it) => {
+    const old = o.items.find((x) => x.code === it.code);
+    it.service = old?.service || list.find((p) => p.code === it.code)?.group;
+    it.deliveredQty = old?.deliveredQty || 0;
+    if (it.qty < it.deliveredQty) throw new InputError(`${it.name}: ${it.deliveredQty} already handed over, so the quantity can't be less`);
+  });
+  for (const old of o.items) if (old.deliveredQty > 0 && !items.some((i) => i.code === old.code)) throw new InputError(`${old.name} was already handed over and can't be removed`);
+  let discountPaise = o.discountPaise || 0;
+  if (b.discount !== undefined && String(b.discount).trim() !== '') {
+    const d = parseRupees(b.discount);
+    if (d !== discountPaise && !(req.user.role === 'owner' || req.user.canDiscount)) throw new InputError('You are not allowed to give discounts');
+    discountPaise = d;
+  }
+  const t = computeTotals(grossPaise, discountPaise, o.gstRate || 0, s.gstInclusive !== false);
+  if (t.totalPaise < o.paidPaise) throw new InputError(`The new total ${rupees(t.totalPaise)} is less than the ${rupees(o.paidPaise)} already paid. Give a refund of ${rupees(o.paidPaise - t.totalPaise)} first, then change the bill.`);
+  const notes = b.notes !== undefined ? text(b.notes, 300, 'garment notes') : o.notes;
+  const upd = await Order.findOneAndUpdate(
+    { _id: o._id, status: o.status, paidPaise: o.paidPaise, editCount: o.editCount || { $in: [0, null] } },
+    { $set: { items, ...t, notes, balancePaise: t.totalPaise - o.paidPaise, ...(t.gstPaise > 0 && !o.gstin ? { gstin: s.gstin } : {}) },
+      $inc: { editCount: 1 }, $push: { history: { status: 'edited', at: new Date(), by: me(req), note: `Bill changed: ${reason}` } } },
+    { new: true, lean: true }
+  );
+  if (!upd) throw new InputError('Someone else changed this bill just now. Open it again and retry.');
+  res.json(view(upd, req));
+}));
+
+// Give money back: cash, UPI or card at the counter, or back to the customer's account for online payments
+// (through Razorpay). Owner only. Each refund has its own number and is logged.
+app.post('/api/orders/:id/refunds', needLogin, needOwner, wrap(async (req, res) => {
+  const b = req.body || {};
+  const reason = text(b.reason, 200, 'why the money is going back', true);
+  const amountPaise = parseRupees(b.amount);
+  if (!(amountPaise > 0)) throw new InputError('Enter the amount to refund');
+  const o = await Order.findById(oid(req.params.id)).lean();
+  if (!o) throw new InputError('Order not found');
+  if (amountPaise > o.paidPaise) throw new InputError(`Only ${rupees(o.paidPaise)} was paid on this bill`);
+  let mode = b.mode;
+  let gatewayId, ofReceipt;
+  if (mode === 'online') {
+    const p = (o.payments || []).find((x) => x.mode === 'online' && x.receiptNo === b.receiptNo) || (o.payments || []).filter((x) => x.mode === 'online').at(-1);
+    if (!p) throw new InputError('There is no online payment on this bill to refund');
+    const already = (o.refunds || []).filter((r) => r.ofReceipt === p.receiptNo).reduce((n, r) => n + r.amountPaise, 0);
+    if (amountPaise > p.amountPaise - already) throw new InputError(`Only ${rupees(p.amountPaise - already)} of receipt ${p.receiptNo} can still be refunded`);
+    if (!integrations().payments) throw new InputError('Online payments are not connected, so this has to be refunded by cash or UPI');
+    try {
+      const r = await createRefund(p.gatewayId, amountPaise, { orderNo: o.orderNo, reason: reason.slice(0, 200) });
+      gatewayId = r.id;
+    } catch (e) { throw new InputError(`Razorpay did not accept the refund: ${e.message}`); }
+    ofReceipt = p.receiptNo;
+  } else if (!['cash', 'upi', 'card'].includes(mode)) throw new InputError('Choose how the money goes back: cash, UPI, card or online');
+  const refundNo = await nextRefundNo();
+  const upd = await Order.findOneAndUpdate(
+    { _id: o._id, paidPaise: { $gte: amountPaise } },
+    { $inc: { paidPaise: -amountPaise, balancePaise: amountPaise, refundedPaise: amountPaise },
+      $push: { refunds: { refundNo, amountPaise, mode, ofReceipt, gatewayId, reason, at: new Date(), by: me(req) },
+        history: { status: 'refund', at: new Date(), by: me(req), note: `Refund ${refundNo} ${rupees(amountPaise)} by ${mode}: ${reason}` } } },
+    { new: true, lean: true }
+  );
+  if (!upd) throw new InputError('The amount paid changed just now. Open the bill again and retry.');
+  // Money going back to a customer on a bill that is still open makes it due again unless the bill is also changed.
+  res.json(view(upd, req));
+}));
+
 app.post('/api/orders/:id/cancel', needLogin, needOwner, wrap(async (req, res) => {
   const reason = text(req.body?.reason, 120, 'a reason', true);
   const o = await Order.findOneAndUpdate(
@@ -814,10 +1020,29 @@ app.get('/api/reports/day', needLogin, needOwner, wrap(async (req, res) => {
   res.json({ date: ymd, ...(await dayReport(start, end)) });
 }));
 
+// Activity log (owner): who did what, newest first, with a check that nothing was changed afterwards.
+app.get('/api/audit', needLogin, needOwner, wrap(async (req, res) => {
+  const f = {};
+  if (['security', 'money', 'order', 'setup', 'customer', 'other'].includes(req.query.kind)) f.kind = req.query.kind;
+  if (req.query.who) f['by.name'] = String(req.query.who).slice(0, 60);
+  if (req.query.ref) f.ref = new RegExp(`^${escRe(String(req.query.ref).trim().slice(0, 30))}`, 'i');
+  if (Number(req.query.before) > 0) f.seq = { $lt: Number(req.query.before) };
+  if (req.query.failed === '1') f.ok = false;
+  const [rows, people] = await Promise.all([
+    AuditLog.find(f).sort({ seq: -1 }).limit(100).select('-hash -prevHash').lean(),
+    AuditLog.distinct('by.name', { 'by.role': { $in: ['owner', 'staff'] } }),
+  ]);
+  res.json({ rows, people: people.filter(Boolean).sort() });
+}));
+app.get('/api/audit/verify', needLogin, needOwner, wrap(async (req, res) => res.json(await verifyAudit())));
+
 // Payments check: every rupee received on a day, matched to a bill and a receipt, plus anything that does not add up.
 app.get('/api/reconcile', needLogin, needOwner, wrap(async (req, res) => {
   const ymd = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : istYmd();
   const { start, end } = istDateRange(ymd);
+  const refunds = await Order.aggregate([{ $unwind: '$refunds' }, { $match: { 'refunds.at': { $gte: start, $lt: end } } }, { $sort: { 'refunds.at': 1 } },
+    { $project: { _id: 0, orderNo: 1, token: 1, customerName: 1, refundNo: '$refunds.refundNo', amountPaise: '$refunds.amountPaise', mode: '$refunds.mode',
+      reason: '$refunds.reason', at: '$refunds.at', by: '$refunds.by.name', gatewayId: '$refunds.gatewayId' } }]);
   const [rows, events, close, overpaid, broken, dupes, noReceipt, givenUnpaid] = await Promise.all([
     Order.aggregate([{ $unwind: '$payments' }, { $match: { 'payments.at': { $gte: start, $lt: end } } }, { $sort: { 'payments.at': 1 } },
       { $project: { _id: 0, orderNo: 1, token: 1, customerName: 1, status: 1, balancePaise: 1, receiptNo: '$payments.receiptNo', amountPaise: '$payments.amountPaise',
@@ -826,7 +1051,7 @@ app.get('/api/reconcile', needLogin, needOwner, wrap(async (req, res) => {
     CashClose.findOne({ day: ymd }).lean(),
     Order.find({ balancePaise: { $lt: 0 }, status: { $ne: 'cancelled' } }).select('orderNo customerName balancePaise token').limit(50).lean(),
     Order.aggregate([{ $match: { status: { $ne: 'cancelled' } } },
-      { $project: { orderNo: 1, customerName: 1, token: 1, paidPaise: 1, totalPaise: 1, balancePaise: 1, sum: { $sum: '$payments.amountPaise' } } },
+      { $project: { orderNo: 1, customerName: 1, token: 1, paidPaise: 1, totalPaise: 1, balancePaise: 1, sum: { $subtract: [{ $sum: '$payments.amountPaise' }, { $sum: '$refunds.amountPaise' }] } } },
       { $match: { $expr: { $or: [{ $ne: ['$paidPaise', '$sum'] }, { $ne: ['$balancePaise', { $subtract: ['$totalPaise', '$paidPaise'] }] }] } } }, { $limit: 50 }]),
     Order.aggregate([{ $unwind: '$payments' }, { $match: { 'payments.gatewayId': { $type: 'string', $ne: '' } } },
       { $group: { _id: '$payments.gatewayId', n: { $sum: 1 }, orders: { $addToSet: '$orderNo' } } }, { $match: { n: { $gt: 1 } } }, { $limit: 50 }]),
@@ -842,12 +1067,13 @@ app.get('/api/reconcile', needLogin, needOwner, wrap(async (req, res) => {
   const problems = [
     ...unmatched.map((ev) => ({ kind: 'unmatched', text: `${rupees(ev.amountPaise || 0)} paid online (${ev.paymentId || ev.linkId}) did not match any bill`, at: ev.at })),
     ...overpaid.map((o) => ({ kind: 'overpaid', text: `${o.orderNo} (${o.customerName}) is overpaid by ${rupees(-o.balancePaise)}: refund or adjust`, token: o.token })),
-    ...broken.map((o) => ({ kind: 'mismatch', text: `${o.orderNo}: paid total does not equal its receipts. Tell your developer.`, token: o.token })),
+    ...broken.map((o) => ({ kind: 'mismatch', text: `${o.orderNo}: paid total does not equal its receipts minus refunds. Tell your developer.`, token: o.token })),
     ...dupes.map((d) => ({ kind: 'duplicate', text: `Online payment ${d._id} is recorded ${d.n} times (${d.orders.join(', ')})` })),
     ...noReceipt.map((r) => ({ kind: 'noreceipt', text: `${r.orderNo}: a ${rupees(r.amountPaise)} payment has no receipt number` })),
   ];
   res.json({
-    date: ymd, payments: rows, totals, count: rows.length,
+    date: ymd, payments: rows, totals, count: rows.length, refunds,
+    refundedPaise: refunds.reduce((n, r) => n + r.amountPaise, 0),
     total: Object.values(totals).reduce((a, b) => a + b, 0),
     online: { gateway: gatewayPaid.length, matched: gatewayPaid.filter((ev) => ev.outcome !== 'unmatched').length,
       receipts: receiptsOnline.size, failed: events.filter((ev) => ev.outcome === 'failed'), expired: events.filter((ev) => ['expired', 'cancelled'].includes(ev.outcome)).length },
@@ -862,7 +1088,7 @@ app.get('/api/reconcile', needLogin, needOwner, wrap(async (req, res) => {
 const BACKUP_SETS = [
   ['users', User], ['prices', Price], ['customers', Customer], ['jobs', Job], ['orders', Order], ['counters', Counter],
   ['suppliers', Supplier], ['expenses', Expense], ['cashentries', CashEntry], ['cashcloses', CashClose],
-  ['stockitems', StockItem], ['stockmoves', StockMove], ['tallyexports', TallyExport], ['paymentevents', PaymentEvent],
+  ['stockitems', StockItem], ['stockmoves', StockMove], ['tallyexports', TallyExport], ['paymentevents', PaymentEvent], ['auditlogs', AuditLog], ['issues', Issue],
 ];
 const backupAuth = wrap(async (req, res, next) => {
   const key = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
@@ -1011,6 +1237,15 @@ app.get('/api/analytics', needLogin, needOwner, wrap(async (req, res) => {
 app.get('/api/dashboard', needLogin, needOwner, wrap(async (req, res) => {
   const { start, end } = istDayRange();
   const weekStart = new Date(start.getTime() - 6 * 86400000);
+  const [latePickups, uncollected, openIssues] = await Promise.all([
+    // Pickups still not collected 24 hours after booking.
+    Job.find({ type: 'pickup', status: { $in: ['open', 'assigned'] }, createdAt: { $lt: new Date(Date.now() - 24 * 3600_000) } }).sort({ createdAt: 1 }).limit(10)
+      .select('jobNo customerName customerPhone slot createdAt assignedTo').lean(),
+    // Ready for 3 days or more and not collected.
+    Order.find({ status: 'ready', history: { $elemMatch: { status: 'ready', at: { $lt: new Date(Date.now() - 3 * 86400000) } } } }).sort({ updatedAt: 1 }).limit(10)
+      .select('orderNo customerName customerPhone shelf balancePaise history.status history.at').lean(),
+    Issue.countDocuments({ status: 'open' }),
+  ]);
   const [today, pending, readyCount, dueToday, overdue, week, openJobs, stages] = await Promise.all([
     dayReport(start, end),
     Order.aggregate([{ $match: { balancePaise: { $gt: 0 }, status: { $ne: 'cancelled' } } }, { $group: { _id: null, count: { $sum: 1 }, paise: { $sum: '$balancePaise' } } }]),
@@ -1030,6 +1265,8 @@ app.get('/api/dashboard', needLogin, needOwner, wrap(async (req, res) => {
     readyCount, dueToday, overdue, week,
     jobs: Object.fromEntries(openJobs.map((j) => [j._id, j.n])),
     stages: Object.fromEntries(stages.map((s) => [s._id, s.n])),
+    latePickups, openIssues,
+    uncollected: uncollected.map(({ history, ...o }) => ({ ...o, readySince: history.filter((h) => h.status === 'ready').at(-1)?.at })),
   });
 }));
 
@@ -1198,6 +1435,7 @@ app.post('/api/my/otp', custLimit, wrap(async (req, res) => {
     console.error('OTP send failed:', sent.error);
     throw new InputError("Couldn't send the code. Please try again in a minute.");
   }
+  audit({ action: 'Customer login code sent', kind: 'security', by: { name: `customer ${phone}`, role: 'customer' }, ip: req.ip, summary: `by ${sent.via}` });
   res.json({ via: sent.via });
 }));
 app.post('/api/my/verify', custLimit, wrap(async (req, res) => {
@@ -1208,9 +1446,11 @@ app.post('/api/my/verify', custLimit, wrap(async (req, res) => {
   if (!(code.length === 6 && same(otp.hash, hmac(`otp|${phone}|${code}`)))) {
     otp.attempts += 1;
     await otp.save();
+    audit({ action: 'Customer login code wrong', kind: 'security', by: { name: `customer ${phone}`, role: 'customer' }, ip: req.ip, ok: false });
     throw new InputError('Wrong code. Check the latest message and try again.');
   }
   await Otp.deleteMany({ phone });
+  audit({ action: 'Customer logged in', kind: 'security', by: { name: `customer ${phone}`, role: 'customer' }, ip: req.ip });
   await customerLogin(res, phone);
 }));
 app.post('/api/my/login', custLimit, wrap(async (req, res) => {
@@ -1318,15 +1558,31 @@ app.post('/api/client-error', rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(3
 });
 app.get('/api/system', needLogin, needOwner, wrap(async (req, res) => {
   const s = await Settings.findById('shop').select('+backupKeyHash lastBackupAt').lean();
-  const [errors, dbStats] = await Promise.all([
-    ErrorLog.find({ at: { $gte: new Date(Date.now() - 7 * 86400000) } }).sort({ at: -1 }).limit(50).lean(),
+  const week = new Date(Date.now() - 7 * 86400000);
+  const t0 = Date.now();
+  await mongoose.connection.db.admin().ping().catch(() => null);
+  const dbPingMs = Date.now() - t0;
+  const [errors, dbStats, waFailed, waSent, payFailed, unmatched, openIssues, audit7] = await Promise.all([
+    ErrorLog.find({ at: { $gte: week } }).sort({ at: -1 }).limit(50).lean(),
     mongoose.connection.db.stats().catch(() => null),
+    Notice.find({ ok: false, at: { $gte: week }, error: { $not: /not set up|Test copy/ } }).sort({ at: -1 }).limit(20).lean(),
+    Notice.countDocuments({ ok: true, at: { $gte: week } }),
+    PaymentEvent.countDocuments({ outcome: 'failed', at: { $gte: week } }),
+    PaymentEvent.countDocuments({ outcome: 'unmatched' }),
+    Issue.countDocuments({ status: 'open' }),
+    AuditLog.countDocuments({ kind: 'security', ok: false, at: { $gte: week } }),
   ]);
+  const all = [...timing.values()].flatMap((t) => t.recent);
+  const routes = [...timing].map(([route, t]) => ({ route, calls: t.n, errors: t.errors, p50: pct(t.recent, 0.5), p95: pct(t.recent, 0.95) }))
+    .sort((a, b) => b.p95 - a.p95).slice(0, 12);
   res.json({
     version: String(process.env.RENDER_GIT_COMMIT || 'dev').slice(0, 7), uptimeMin: Math.round(process.uptime() / 60),
     backupKey: Boolean(s?.backupKeyHash), lastBackupAt: s?.lastBackupAt || null,
     dbMB: dbStats ? Math.round(((dbStats.dataSize || 0) + (dbStats.indexSize || 0)) / 1048576 * 10) / 10 : null, dbLimitMB: 512,
-    errors,
+    errors, dbPingMs, dbState: mongoose.connection.readyState === 1 ? 'connected' : 'not connected',
+    speed: { since: new Date(started), calls: all.length, p50: pct(all, 0.5), p95: pct(all, 0.95), routes },
+    whatsapp: { sent: waSent, failed: waFailed.length, recentFailures: waFailed.slice(0, 8) },
+    payments: { failed: payFailed, unmatched }, openIssues, failedLogins: audit7,
   });
 }));
 // Move-in: bring existing customers over from a CSV (name, phone, address). Existing customers are left as they are.
@@ -1348,6 +1604,49 @@ app.post('/api/customers/import', needLogin, needOwner, wrap(async (req, res) =>
   });
   const result = ops.length ? await Customer.bulkWrite(ops, { ordered: false }) : { upsertedCount: 0 };
   res.json({ added: result.upsertedCount || 0, existing: ops.length - (result.upsertedCount || 0), skipped: bad.length, badRows: bad.slice(0, 20) });
+}));
+
+// ---------- customer issues ----------
+async function createIssue({ phone, name, order, topic, message }) {
+  if (!ISSUE_TOPICS.includes(topic)) throw new InputError('Choose what the problem is about');
+  const msgText = text(message, 600, 'what happened', true);
+  const open = await Issue.countDocuments({ customerPhone: phone, status: 'open' });
+  if (open >= 5) throw new InputError('You already have 5 open issues. The shop will call you soon.');
+  const issue = await Issue.create({ issueNo: await nextIssueNo(), customerPhone: phone, customerName: name || order?.customerName || '',
+    orderNo: order?.orderNo, order: order?._id, topic, message: msgText });
+  later(() => msg.shop('customer issue', issue.issueNo, issue.customerName || '-', phone, `${topic}${order ? ` · ${order.orderNo}` : ''}: ${msgText.slice(0, 200)}`));
+  return issue;
+}
+app.post('/api/my/issues', needCustomer, custLimit, wrap(async (req, res) => {
+  const b = req.body || {};
+  const order = b.orderNo ? await Order.findOne({ customerPhone: req.customer, orderNo: String(b.orderNo) }).lean() : null;
+  if (b.orderNo && !order) throw new InputError('That order is not on your account');
+  const c = await Customer.findOne({ phone: req.customer }).lean();
+  const issue = await createIssue({ phone: req.customer, name: c?.name, order, topic: b.topic, message: b.message });
+  res.status(201).json({ issueNo: issue.issueNo });
+}));
+app.post('/b/:token/issue', custLimit, wrap(async (req, res) => {
+  const o = await findByToken(String(req.params.token));
+  if (!o) return res.status(404).send('Bill not found');
+  try {
+    const issue = await createIssue({ phone: o.customerPhone, order: o, topic: req.body?.topic, message: req.body?.message });
+    audit({ action: 'Customer reported a problem', kind: 'customer', by: { name: `customer ${o.customerPhone}`, role: 'customer' }, ip: req.ip, ref: issue.issueNo, summary: `${issue.topic} · ${o.orderNo}` });
+    res.redirect(303, `/b/${o.token}?issue=${encodeURIComponent(issue.issueNo)}#issue`);
+  } catch (e) {
+    if (e instanceof InputError) return res.redirect(303, `/b/${o.token}?issueerr=${encodeURIComponent(e.message.slice(0, 120))}#issue`);
+    throw e;
+  }
+}));
+app.get('/api/issues', needLogin, wrap(async (req, res) => {
+  const status = req.query.status === 'resolved' ? 'resolved' : 'open';
+  res.json(await Issue.find({ status }).sort({ createdAt: status === 'open' ? 1 : -1 }).limit(200).lean());
+}));
+app.post('/api/issues/:id', needLogin, wrap(async (req, res) => {
+  const resolution = text(req.body?.resolution, 200, 'what was done', true);
+  const i = await Issue.findOneAndUpdate({ _id: oid(req.params.id, 'Issue'), status: 'open' },
+    { $set: { status: 'resolved', resolution, resolvedBy: me(req), resolvedAt: new Date() } }, { new: true, lean: true });
+  if (!i) throw new InputError('Already resolved');
+  res.json(i);
 }));
 
 mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, resetShop: () => { shopCache = null; } });
@@ -1384,6 +1683,8 @@ async function recordOnline(req, orderId, paymentId, amountPaise) {
     const again = await Order.findOne({ _id: orderId, 'payments.gatewayId': paymentId }, { orderNo: 1 }).lean();
     return again ? { outcome: 'duplicate', orderNo: again.orderNo } : { outcome: 'unmatched' };
   }
+  audit({ action: 'Online payment received', kind: 'money', by: { name: 'Razorpay', role: 'gateway' }, ref: o.orderNo, summary: `${rupees(amountPaise)} · receipt ${receiptNo} · ${paymentId}`,
+    after: { paidPaise: o.paidPaise, balancePaise: o.balancePaise } });
   later(() => msg.receipt(req, o, o.payments[o.payments.length - 1]));
   later(() => msg.shop('online payment', receiptNo, o.customerName, o.customerPhone, `${rupees(amountPaise)} for ${o.orderNo} · balance ${rupees(o.balancePaise)}`));
   if (o.balancePaise < 0) later(() => msg.shop('overpayment', receiptNo, o.customerName, o.customerPhone, `${o.orderNo} paid ${rupees(-o.balancePaise)} more than the bill. Refund or adjust it.`));
@@ -1479,8 +1780,13 @@ app.get('/b/:token', wrap(async (req, res) => {
         <div class="stars">${[5, 4, 3, 2, 1].map((n) => `<input type="radio" name="rating" id="r${n}" value="${n}" required><label for="r${n}" title="${n} star${n > 1 ? 's' : ''}">★</label>`).join('')}</div>
         <textarea name="comment" maxlength="300" placeholder="Anything we can do better? (optional)"></textarea><button class="btn">Send rating</button></form>`;
   const notes = o.notes ? `<p class="mono small notes">Garment notes: ${e(o.notes)}</p>` : '';
+  const issueBox = o.status === 'cancelled' ? '' : `<details class="issue" id="issue" ${req.query.issueerr ? 'open' : ''}><summary>Something wrong? Report a problem</summary>
+    ${req.query.issue ? `<p class="okmsg">Thanks. We got it (${e(String(req.query.issue).slice(0, 12))}). The shop will call or WhatsApp you.</p>` : ''}
+    ${req.query.issueerr ? `<p class="cancel">${e(String(req.query.issueerr).slice(0, 120))}</p>` : ''}
+    <form method="post" action="/b/${e(o.token)}/issue"><select name="topic" required aria-label="What is it about"><option value="">What is it about?</option>${ISSUE_TOPICS.map((t) => `<option>${e(t)}</option>`).join('')}</select>
+    <textarea name="message" maxlength="600" required placeholder="Tell us what happened"></textarea><button class="btn ghost">Send to the shop</button></form></details>`;
   const MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', online: 'Online' };
-  const receipts = (o.payments || []).length ? `<div class="receipts"><b>Receipts</b>${o.payments.map((p) => `<a href="/b/${e(o.token)}/r/${e(p.receiptNo || '')}"><span>${e(p.receiptNo || '—')} · ${formatDate(p.at)} · ${MODE[p.mode] || e(p.mode)}</span><span>${rupees(p.amountPaise)}</span></a>`).join('')}</div>` : '';
+  const receipts = (o.payments || []).length ? `<div class="receipts"><b>Receipts</b>${o.payments.map((p) => `<a href="/b/${e(o.token)}/r/${e(p.receiptNo || '')}"><span>${e(p.receiptNo || '—')} · ${formatDate(p.at)} · ${MODE[p.mode] || e(p.mode)}</span><span>${rupees(p.amountPaise)}</span></a>`).join('')}${(o.refunds || []).map((r) => `<div class="rf"><span>${e(r.refundNo)} · ${formatDate(r.at)} · refunded by ${MODE[r.mode] || e(r.mode)}</span><span>−${rupees(r.amountPaise)}</span></div>`).join('')}</div>` : '';
   res.type('html').send(page(s, `Bill ${o.orderNo}`, `
     <div class="head"><div><div class="mono small">${o.gstPaise > 0 ? 'TAX INVOICE' : 'BILL'}</div><div class="no">${e(o.orderNo)}</div></div><span class="pill ${o.status}">${label}</span></div>
     <p class="mono small">${e(o.customerName)} · ${formatDate(o.createdAt)}<br>Ready by ${formatDate(o.dueDate)}</p>
@@ -1490,7 +1796,7 @@ app.get('/b/:token', wrap(async (req, res) => {
     <div class="tot"><span>Total</span><b>${rupees(o.totalPaise)}</b></div>
     <div class="line"><span>Paid</span><span>${rupees(o.paidPaise)}</span></div>
     <div class="line bal"><span>Balance</span><span>${rupees(o.balancePaise)}</span></div>
-    ${receipts}${pay}<a class="btn ghost" href="/b/${e(o.token)}/pdf">Download PDF bill</a>
+    ${receipts}${pay}<a class="btn ghost" href="/b/${e(o.token)}/pdf">Download PDF bill</a>${issueBox}
     <a class="btn ghost" href="/my?ref=${e(o.orderNo)}">All my orders &amp; book a pickup</a>
     <p class="mono small foot">${e(s.shopName)}${s.address ? ' · ' + e(s.address) : ''}${s.phone ? ' · ' + e(s.phone) : ''}${o.gstin ? '<br>GSTIN ' + e(o.gstin) : ''}<br>${e(s.billFooter || '')}${live ? '<br>This page updates by itself.' : ''}</p>`, live));
 }));
@@ -1601,7 +1907,7 @@ const brandMark = (s) => (s.logoAt ? `<img class="wordmark" src="/logo?v=${new D
   : isWashbae(s) ? `<img class="wordmark" src="/brand/washbae-wordmark.png" alt="${escapeHtml(s.shopName)}">` : `<span>${escapeHtml(s.shopName)}</span>`);
 function page(s, title, body, refresh = false, label = 'Bill &amp; tracking') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=10"></head>
+${refresh ? '<script src="/live.js" defer></script>' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=11"></head>
 <body><main class="bill"><div class="brand">${brandMark(s)}<i>${label}</i></div>${body}${s.hours ? `<p class="mono small foot">Open ${escapeHtml(s.hours)}</p>` : ''}</main></body></html>`;
 }
 
@@ -1611,16 +1917,26 @@ app.use(express.static(path.join(path.dirname(fileURLToPath(import.meta.url)), '
   setHeaders: (res, file) => res.setHeader('Cache-Control', /\.(woff2|png|ico)$/.test(file) && PROD ? 'public, max-age=604800' : 'no-cache'),
 }));
 
+// Critical problems also go to the owner's alert numbers on WhatsApp, at most once an hour for each kind.
+const lastAlert = new Map();
+function critical(kind, detail) {
+  if (Date.now() - (lastAlert.get(kind) || 0) < 3600_000) return;
+  lastAlert.set(kind, Date.now());
+  later(() => msg.shop('system problem', kind, 'Washbae app', '-', String(detail).slice(0, 200)));
+}
 app.use((err, req, res, next) => {
   if (err instanceof InputError) return res.status(400).json({ error: err.message });
   if (err?.name === 'ValidationError') return res.status(400).json({ error: 'Some details are missing or wrong' });
   if (err?.code === 11000) return res.status(409).json({ error: 'That already exists' });
   console.error(err);
   ErrorLog.create({ source: 'server', message: String(err?.message || err).slice(0, 300), where: `${req.method} ${req.path}`.slice(0, 120), user: req.user?.name }).catch(() => {});
+  if (/^\/(api\/(public\/book|my\/book|orders|razorpay)|b\/)/.test(req.path)) critical(`error ${req.method} ${req.path.split('/').slice(0, 3).join('/')}`, `${req.method} ${req.path}: ${err?.message || err}`);
   res.status(500).json({ error: 'Something went wrong. Try again.' });
 });
 
 mongoose.set('strictQuery', true);
+mongoose.connection.on('disconnected', () => { console.error('Database disconnected'); ErrorLog.create({ source: 'server', message: 'Database disconnected', where: 'database' }).catch(() => {}); });
+mongoose.connection.on('reconnected', () => console.error('Database reconnected'));
 mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 15000, dbName: process.env.DB_NAME || undefined })
   .then(async () => {
     await Promise.all([Order.init(), Price.init(), User.init(), Job.init()]);

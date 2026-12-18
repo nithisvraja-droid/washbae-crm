@@ -80,3 +80,10 @@ td small { color: var(--muted); font-size: 12px; }
 .receipts a { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px dashed var(--line); color: var(--ink); text-decoration: none; font-size: 14px; }
 .receipts a:first-of-type { border-top: 0; }
 .receipts a span:last-child { font-weight: 700; }
+.receipts .rf { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px dashed var(--line); font-size: 14px; color: var(--muted); }
+.issue { margin: 18px 0 4px; padding: 12px 14px; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+.issue summary { cursor: pointer; font-weight: 600; color: var(--pink-ink); }
+.issue form { display: grid; gap: 10px; margin-top: 10px; }
+.issue select, .issue textarea { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.issue textarea { min-height: 90px; resize: vertical; }
+.issue .okmsg, .issue .cancel { margin: 10px 0 0; }

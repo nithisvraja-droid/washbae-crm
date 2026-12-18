@@ -137,6 +137,15 @@ async function account() {
           : `<div class="stars" data-order="${esc(o.orderNo)}" aria-label="Rate ${esc(o.orderNo)}">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}" aria-label="${n} star${n > 1 ? 's' : ''}">★</button>`).join('')}</div>`) : ''}
       </div>`).join('') || '<p class="empty">No orders yet.</p>'}</div>
 
+    <h2>Something wrong?</h2>
+    <form class="card" id="iss">
+      <div class="row"><div class="field"><label for="iord">Order</label><select id="iord"><option value="">Not about one order</option>${d.orders.slice(0, 20).map((o) => `<option>${esc(o.orderNo)}</option>`).join('')}</select></div>
+        <div class="field"><label for="itop">About</label><select id="itop" required><option value="">Choose…</option>${['Damage or stain', 'Missing item', 'Delay', 'Billing or payment', 'Other'].map((t) => `<option>${t}</option>`).join('')}</select></div></div>
+      <div class="field"><label for="imsg">What happened</label><textarea id="imsg" maxlength="600" required></textarea></div>
+      <p class="err" id="ierr" role="alert"></p>
+      <button class="btn block">Send to the shop</button>
+    </form>
+
     <h2>Payments</h2>
     <div class="card">${d.payments.map((x) => `<div class="kv"><span>${esc(x.receiptNo || '')} · ${fmtDate(x.at)} · ${esc(x.orderNo)} · ${x.mode.toUpperCase()}</span><span>${rupees(x.amountPaise)}</span></div>`).join('') || '<p class="mono muted" style="margin:0;font-size:13px">No payments yet.</p>'}</div>
 
@@ -186,6 +195,18 @@ async function account() {
       };
     });
   });
+  $('#iss').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $('#iss button');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    $('#ierr').textContent = '';
+    try {
+      const r = await api('/api/my/issues', { method: 'POST', body: { orderNo: $('#iord').value || undefined, topic: $('#itop').value, message: $('#imsg').value } });
+      toast(`Sent (${r.issueNo}). The shop will contact you.`);
+      $('#iss').reset();
+    } catch (x) { $('#ierr').textContent = x.message; } finally { btn.disabled = false; }
+  };
   $('#prof').onsubmit = async (e) => {
     e.preventDefault();
     try {

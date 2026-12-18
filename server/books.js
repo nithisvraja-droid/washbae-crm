@@ -199,12 +199,12 @@ export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, re
     const b = await books();
     const start = booksStart(b);
     const [orders, expenses, entries] = await Promise.all([
-      Order.find({ 'payments.at': { $gte: start, $lt: to }, status: { $ne: 'cancelled' } }).select('orderNo customerName status payments').lean(),
+      Order.find({ $or: [{ 'payments.at': { $gte: start, $lt: to } }, { 'refunds.at': { $gte: start, $lt: to } }] }).select('orderNo customerName status payments refunds').lean(),
       Expense.find({ 'payments.at': { $gte: start, $lt: to } }).select('no category supplier staff payments voided').lean(),
       CashEntry.find({ at: { $gte: start, $lt: to } }).lean(),
     ]);
     const inWindow = (p) => new Date(p.at) >= start;
-    orders.forEach((o) => { o.payments = o.payments.filter(inWindow); });
+    orders.forEach((o) => { o.payments = (o.payments || []).filter(inWindow); o.refunds = (o.refunds || []).filter(inWindow); });
     expenses.forEach((e) => { e.payments = e.payments.filter(inWindow); });
     return cashBook({ openingCashPaise: b.openingCashPaise || 0, openingBankPaise: b.openingBankPaise || 0, from, to, orders, expenses, entries });
   }
@@ -280,7 +280,7 @@ export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, re
   // ---------- reports ----------
   async function periodData(from, to, { withPayments = false } = {}) {
     const [orders, expenses, entries] = await Promise.all([
-      Order.find({ createdAt: { $gte: from, $lt: to } }).select(`seq orderNo customerName customerPhone customerGstin status createdAt items totalPaise taxablePaise discountPaise gstRate gstPaise cgstPaise sgstPaise${withPayments ? ' payments' : ''}`).lean(),
+      Order.find({ createdAt: { $gte: from, $lt: to } }).select(`seq orderNo customerName customerPhone customerGstin status createdAt items totalPaise taxablePaise discountPaise gstRate gstPaise cgstPaise sgstPaise${withPayments ? ' payments refunds' : ''}`).lean(),
       Expense.find({ date: { $gte: from, $lt: to } }).lean(),
       CashEntry.find({ at: { $gte: from, $lt: to } }).lean(),
     ]);
@@ -343,9 +343,9 @@ export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, re
     const expenses = await Expense.find({ $or: [{ date: { $gte: from, $lt: to } }, { 'payments.at': { $gte: from, $lt: to } }] }).lean();
     const inRange = (x) => new Date(x.at) >= from && new Date(x.at) < to;
     // Receipts: only those in the period. Bills: only those created in the period.
-    const receiptOrders = await Order.find({ 'payments.at': { $gte: from, $lt: to }, createdAt: { $lt: from }, status: { $ne: 'cancelled' } }).select('orderNo customerName customerPhone customerGstin status payments totalPaise').lean();
-    const salesV = tallyVouchers({ orders: d.orders.map((o) => ({ ...o, payments: (o.payments || []).filter(inRange) })), L, customerMode: b.customerMode });
-    const oldReceiptsV = tallyVouchers({ orders: receiptOrders.map((o) => ({ ...o, payments: o.payments.filter(inRange) })), L, customerMode: b.customerMode }).filter((x) => x.type === 'Receipt');
+    const receiptOrders = await Order.find({ $or: [{ 'payments.at': { $gte: from, $lt: to } }, { 'refunds.at': { $gte: from, $lt: to } }], createdAt: { $lt: from } }).select('orderNo customerName customerPhone customerGstin status payments refunds totalPaise').lean();
+    const salesV = tallyVouchers({ orders: d.orders.map((o) => ({ ...o, payments: (o.payments || []).filter(inRange), refunds: (o.refunds || []).filter(inRange) })), L, customerMode: b.customerMode });
+    const oldReceiptsV = tallyVouchers({ orders: receiptOrders.map((o) => ({ ...o, payments: (o.payments || []).filter(inRange), refunds: (o.refunds || []).filter(inRange) })), L, customerMode: b.customerMode }).filter((x) => x.type === 'Receipt' || x.id.startsWith('rf-'));
     const billsNow = expenses.filter((e) => e.date >= from && e.date < to).map((e) => ({ ...e, payments: e.supplier?.name ? e.payments.filter(inRange) : e.payments }));
     const olderBills = expenses.filter((e) => e.date < from && e.supplier?.name).map((e) => ({ ...e, payments: e.payments.filter(inRange) }));
     const expV = tallyVouchers({ expenses: billsNow, entries, L });

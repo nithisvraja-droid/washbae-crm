@@ -96,6 +96,8 @@ function totals(gross, discount) {
 const SVG = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICON = {
   expenses: SVG('<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>'),
+  activity: SVG('<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/>'),
+  issues: SVG('<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/>'),
   reconcile: SVG('<path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>'),
   cashbook: SVG('<path d="M4 5h13a3 3 0 0 1 3 3v11H7a3 3 0 0 1-3-3z"/><path d="M4 5v11M15 12h5"/>'),
   suppliers: SVG('<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="1.6"/><circle cx="17" cy="18" r="1.6"/>'),
@@ -134,9 +136,9 @@ function shell() {
     ? ['#Operations', ['dashboard', 'Today', 'both'], ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'x'],
       '#Customers & money', ['customers', 'Customers', 'x'], ['dues', 'Dues', 'x'], '#Insights', ['analytics', 'Analytics', 'x'], ['reports', 'Reports', 'x'],
       '#Accounts', ['expenses', 'Expenses', 'x'], ['cashbook', 'Cash & bank', 'x'], ['reconcile', 'Payments check', 'x'], ['suppliers', 'Suppliers', 'x'], ['stock', 'Stock', 'x'], ['books', 'Books & GST', 'x'],
-      '#Admin', ['prices', 'Prices', 'x'], ['staff', 'Staff', 'x'], ['settings', 'Settings', 'x'], ['setup', 'Connect apps', 'x'], ['system', 'System health', 'x'], ['more', 'More', 'm']]
+      '#Admin', ['prices', 'Prices', 'x'], ['staff', 'Staff', 'x'], ['settings', 'Settings', 'x'], ['setup', 'Connect apps', 'x'], ['system', 'System health', 'x'], ['activity', 'Activity log', 'x'], ['issues', 'Customer issues', 'x'], ['more', 'More', 'm']]
     : ['#Operations', ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'both'], ['dues', 'Dues', 'x'],
-      '#Shop', ['expenses', 'Expenses', 'x'], ['stock', 'Stock', 'x'], ['more', 'More', 'm']];
+      '#Shop', ['expenses', 'Expenses', 'x'], ['stock', 'Stock', 'x'], ['issues', 'Customer issues', 'x'], ['more', 'More', 'm']];
   const phoneKeys = menu.filter((m) => Array.isArray(m) && m[2] !== 'x').map((m) => m[0]);
   const phoneCur = phoneKeys.includes(cur) ? cur : 'more';
   $('#nav').innerHTML = menu.map((m) => {
@@ -154,7 +156,7 @@ $('#logout').onclick = () => act(async () => {
   location.hash = '#/login';
 });
 
-const OWNER_ONLY = ['system', 'dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'cashbook', 'suppliers', 'books', 'reconcile'];
+const OWNER_ONLY = ['system', 'dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'cashbook', 'suppliers', 'books', 'reconcile', 'activity'];
 async function route() {
   const [, page, arg] = location.hash.split('/');
   if (!state.user && page !== 'login') return (location.hash = '#/login');
@@ -162,7 +164,7 @@ async function route() {
   if (!isOwner() && OWNER_ONLY.includes(page)) return (location.hash = '#/new');
   shell();
   window.scrollTo(0, 0);
-  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system, racks, reconcile };
+  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system, racks, reconcile, activity, issues };
   try { await (pages[page] || newBill)(); } catch (e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
@@ -394,6 +396,7 @@ async function drawList() {
 
 // ---------- one order ----------
 const historyText = (h) => {
+  if (h.status === 'edited' || h.status === 'refund') return `${h.note || (h.status === 'edited' ? 'Bill changed' : 'Refund')}${h.by?.name ? ` · ${h.by.name}` : ''}`;
   const what = h.status === 'received' ? 'Order received' : h.status === 'partial' ? 'Part handed over'
     : ['washing', 'drycleaning', 'drying', 'ironing', 'packing'].includes(h.status) ? `Moved to ${STAGE_NAME[h.status]}`
       : `Marked ${(STATUS[h.status] || h.status).toLowerCase()}`;
@@ -472,8 +475,15 @@ async function order(oid) {
         <div class="field"><label for="dslot">When</label><input id="dslot" type="text" maxlength="60" placeholder="e.g. Today 6–8 pm"></div>
         <button class="btn black block" id="delGo">Create delivery task</button>
       </div>`}
+      ${state.user.canEdit ? '<button class="btn ghost block" id="editBill" type="button">Change this bill</button>' : ''}
       ${isOwner() && o.paidPaise === 0 ? '<button class="link" id="cancel" style="justify-self:start;color:var(--warn)">Cancel this order</button>' : ''}
     </div>` : ''}
+    ${isOwner() && o.paidPaise > 0 ? `<details class="card" id="refundBox"><summary><b>Give a refund</b> <span class="muted mono" style="font-size:12px">up to ${rupees(o.paidPaise)}</span></summary>
+      <div class="row" style="margin-top:10px"><div><label for="rfa">Amount ₹</label><input id="rfa" type="text" inputmode="decimal" value="${(o.paidPaise / 100).toFixed(0)}"></div>
+        <div><label for="rfm">How</label><select id="rfm"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option>${o.payments.some((p) => p.mode === 'online') ? '<option value="online">Back to their online payment</option>' : ''}</select></div></div>
+      <div class="field" style="margin-top:10px"><label for="rfr">Reason</label><input id="rfr" type="text" maxlength="200" placeholder="e.g. stain not removed, order cancelled"></div>
+      <button class="btn black block" id="rfGo" type="button">Give refund</button></details>` : ''}
+    ${o.refunds?.length ? `<h2>Refunds</h2><div class="card">${o.refunds.map((r) => `<div class="kv"><span>${esc(r.refundNo)} · ${fmtTime(r.at)} · ${r.mode.toUpperCase()}${r.by?.name ? ` · ${esc(r.by.name)}` : ''}<br><small class="muted">${esc(r.reason || '')}</small></span><span>−${rupees(r.amountPaise)}</span></div>`).join('')}</div>` : ''}
     ${o.payments.length ? `<h2>Payments</h2><div class="card">${o.payments.map((p) => `<div class="kv"><span>${esc(p.receiptNo || '')} · ${fmtTime(p.at)} · ${p.mode.toUpperCase()}${p.by?.name ? ` · ${esc(p.by.name)}` : ''}</span><span>${rupees(p.amountPaise)}</span></div>`).join('')}
       ${o.waReceipt ? `<a class="link" href="${esc(o.waReceipt)}" target="_blank" rel="noopener">Send last receipt on WhatsApp</a>` : ''}</div>` : ''}
     <h2>History</h2>
@@ -544,6 +554,14 @@ async function order(oid) {
     toast('Delivery task created');
     await reload();
   }));
+  $('#rfGo') && ($('#rfGo').onclick = () => act(async () => {
+    const amount = $('#rfa').value.trim();
+    if (!confirm(`Give back ₹${amount} by ${$('#rfm').selectedOptions[0].text}? This is recorded and cannot be undone.`)) return;
+    await api(`/api/orders/${o._id}/refunds`, { method: 'POST', body: { amount, mode: $('#rfm').value, reason: $('#rfr').value } });
+    toast('Refund recorded');
+    await reload();
+  }));
+  $('#editBill') && ($('#editBill').onclick = () => editBill(o));
   $('#cancel') && ($('#cancel').onclick = () => {
     const reason = prompt('Why is this order being cancelled?');
     if (!reason) return;
@@ -553,6 +571,47 @@ async function order(oid) {
       await reload();
     });
   });
+}
+
+// Change a saved bill: quantities, extra items, discount. Needs a reason; the old bill is kept in the activity log.
+async function editBill(o) {
+  const prices = await loadPrices();
+  const lines = new Map(o.items.map((i) => [i.code, { name: i.name, unitPaise: i.unitPaise, qty: i.qty, min: i.deliveredQty || 0 }]));
+  const draw = () => {
+    const gross = [...lines.values()].reduce((n, l) => n + l.unitPaise * l.qty, 0);
+    view.innerHTML = `
+      <h1>Change <b class="p">${esc(o.orderNo)}</b></h1>
+      <p class="kicker">${esc(o.customerName)} · paid ${rupees(o.paidPaise)} · the old bill stays in the activity log</p>
+      <div class="card">${[...lines].map(([code, l]) => `<div class="kv"><span>${esc(l.name)}<br><small class="muted">${rupees(l.unitPaise)} each${l.min ? ` · ${l.min} handed over` : ''}</small></span>
+        <span class="step"><button type="button" data-c="${esc(code)}" data-d="-1" aria-label="One less">−</button><output>${l.qty}</output><button type="button" data-c="${esc(code)}" data-d="1" aria-label="One more">+</button></span></div>`).join('')}
+        <div class="field" style="margin-top:12px"><label for="eadd">Add an item</label><select id="eadd"><option value="">Choose…</option>${prices.filter((p) => !lines.has(String(p._id))).map((p) => `<option value="${p._id}">${esc(p.name)} – ${esc(p.group)} · ${rupees(p.pricePaise)}</option>`).join('')}</select></div>
+        ${state.user.canDiscount ? `<div class="field"><label for="edisc">Discount ₹</label><input id="edisc" type="text" inputmode="decimal" value="${((o.discountPaise || 0) / 100).toFixed(0)}"></div>` : ''}
+        <div class="field"><label for="ereason">Why are you changing it?</label><input id="ereason" type="text" maxlength="200" required placeholder="e.g. customer added 2 sarees, wrong item picked"></div>
+        <div class="kv"><span>Items total before discount and tax</span><b>${rupees(gross)}</b></div>
+        <p class="err" id="eerr" role="alert"></p>
+        <div class="row"><button class="btn ghost" id="eback" type="button">Back</button><button class="btn primary" id="esave" type="button">Save changes</button></div></div>`;
+    $$('[data-c]').forEach((b) => (b.onclick = () => {
+      const l = lines.get(b.dataset.c);
+      l.qty = Math.max(0, l.qty + Number(b.dataset.d));
+      if (l.qty < l.min) l.qty = l.min;
+      draw();
+    }));
+    $('#eadd').onchange = (e) => {
+      const p = prices.find((x) => String(x._id) === e.target.value);
+      if (p) lines.set(String(p._id), { name: `${p.name} – ${p.group}`, unitPaise: p.pricePaise, qty: 1, min: 0 });
+      draw();
+    };
+    $('#eback').onclick = () => order(o._id);
+    $('#esave').onclick = () => act(async () => {
+      const items = [...lines].filter(([, l]) => l.qty > 0).map(([code, l]) => ({ code, qty: l.qty }));
+      try {
+        await api(`/api/orders/${o._id}`, { method: 'PATCH', body: { items, reason: $('#ereason').value, ...($('#edisc') ? { discount: $('#edisc').value } : {}) } });
+      } catch (x) { $('#eerr').textContent = x.message; throw x; }
+      toast('Bill changed');
+      await order(o._id);
+    });
+  };
+  draw();
 }
 
 // ---------- pickup & delivery tasks ----------
@@ -719,6 +778,11 @@ async function dashboard() {
       <div class="tile"><div class="k">Due today</div><div class="v">${d.dueToday}</div></div>
       <div class="tile"><div class="k">Late</div><div class="v" style="color:${d.overdue.length ? 'var(--warn)' : 'inherit'}">${d.overdue.length}</div></div>
     </div>
+    ${d.latePickups?.length || d.uncollected?.length || d.openIssues ? `<h2>Needs attention</h2><div class="card attn">
+      ${d.openIssues ? `<a class="kv" href="#/issues"><span><b>${d.openIssues} customer issue${d.openIssues === 1 ? '' : 's'} open</b></span><span>→</span></a>` : ''}
+      ${(d.latePickups || []).map((j) => `<a class="kv" href="#/tasks"><span><b>Pickup ${esc(j.jobNo)} waiting ${Math.round((Date.now() - new Date(j.createdAt)) / 3600000)} h</b><br><small class="muted">${esc(j.customerName)} · ${esc(j.slot || '')}${j.assignedTo?.name ? ` · ${esc(j.assignedTo.name)}` : ' · nobody assigned'}</small></span><span class="pill cancelled">Late</span></a>`).join('')}
+      ${(d.uncollected || []).map((o) => `<a class="kv" href="#/order/${o._id}"><span><b>${esc(o.orderNo)} ready ${Math.floor((Date.now() - new Date(o.readySince)) / 86400000)} days, not collected</b><br><small class="muted">${esc(o.customerName)}${o.shelf ? ` · shelf ${esc(o.shelf)}` : ''}${o.balancePaise > 0 ? ` · ${rupees(o.balancePaise)} due` : ''}</small></span><span class="pill ready">Ready</span></a>`).join('')}
+    </div>` : ''}
     <h2>Cash in hand by staff · today</h2>
     <div class="card">${d.byStaff.length ? `<table class="tbl"><tr><th>Staff</th><th class="r">Cash</th><th class="r">UPI</th><th class="r">Card</th></tr>
       ${d.byStaff.map((s) => `<tr><td>${esc(s.name)}</td><td class="r"><b>${rupees(s.cash)}</b></td><td class="r">${rupees(s.upi)}</td><td class="r">${rupees(s.card)}</td></tr>`).join('')}</table>`
@@ -1068,6 +1132,7 @@ async function staff() {
         <div class="nm"><b>${esc(u.name)}</b><span class="mono muted">${u.role === 'owner' ? 'Owner' : 'Staff'}${u.builtIn ? ' · PIN set in Render' : ''}</span></div>
         ${u.role === 'owner' ? '' : `
         <span class="mini"><button type="button" class="sw ${u.canDiscount ? 'on' : ''}" data-disc="${u._id}" aria-label="Allow discounts for ${esc(u.name)}"></button>Discount</span>
+        <span class="mini"><button type="button" class="sw ${u.canEdit ? 'on' : ''}" data-edit="${u._id}" aria-label="Allow ${esc(u.name)} to change saved bills"></button>Edit bills</span>
         <span class="mini"><button type="button" class="sw ${u.active ? 'on' : ''}" data-active="${u._id}" aria-label="${esc(u.name)} can log in"></button>Active</span>
         ${u.builtIn ? '' : `<button class="link" data-pin="${u._id}">New PIN</button>`}`}
       </div>`).join('')}</div>
@@ -1080,6 +1145,7 @@ async function staff() {
     </form>`;
   const patch = (id, body, msg) => act(async () => { await api(`/api/staff/${id}`, { method: 'PATCH', body }); toast(msg); await staff(); });
   $$('[data-disc]').forEach((b) => (b.onclick = () => patch(b.dataset.disc, { canDiscount: !b.classList.contains('on') }, 'Saved')));
+  $$('[data-edit]').forEach((b) => (b.onclick = () => patch(b.dataset.edit, { canEdit: !b.classList.contains('on') }, 'Saved')));
   $$('[data-active]').forEach((b) => (b.onclick = () => patch(b.dataset.active, { active: !b.classList.contains('on') }, 'Saved')));
   $$('[data-pin]').forEach((b) => (b.onclick = () => {
     const pin = prompt('New PIN for this person (4–8 digits):');
@@ -1193,7 +1259,7 @@ function more() {
       ['expenses', 'Expenses & purchases', 'Bills, suppliers, salaries, petty cash'], ['cashbook', 'Cash & bank', 'Balances, daily cash count, deposits'], ['reconcile', 'Payments check', 'Every payment matched to a bill and receipt'],
       ['suppliers', 'Suppliers', 'Who you buy from and what you owe'], ['stock', 'Stock', 'Detergent, covers, hangers and other supplies'],
       ['books', 'Books, GST & Tally', 'Profit & loss, GST returns, Tally export'],
-      ['staff', 'Staff', 'Add staff, PINs, discount permission'], ['settings', 'Shop settings', 'GST, UPI, bill details, booking link'], ['system', 'System health', 'Backups, storage, problems']]
+      ['staff', 'Staff', 'Add staff, PINs, discount permission'], ['settings', 'Shop settings', 'GST, UPI, bill details, booking link'], ['system', 'System health', 'Backups, storage, problems'], ['activity', 'Activity log', 'Who did what: logins, bills, payments, refunds, changes'], ['issues', 'Customer issues', 'Problems customers reported']]
     : [['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'], ['facility', 'Facility board', 'Orders by station'], ['racks', 'Rack board', 'Which order is on which rack'],
       ['expenses', 'Expenses', 'Record petty cash spent for the shop'], ['stock', 'Stock', 'Record supplies used']];
   view.innerHTML = `
@@ -1384,6 +1450,67 @@ async function suppliers() {
   $$('[data-act]').forEach((b) => { b.onclick = () => act(async () => { await api(`/api/suppliers/${b.dataset.act}`, { method: 'PATCH', body: { active: b.dataset.on === '1' } }); await suppliers(); }); });
 }
 
+// ---------- activity log (owner) ----------
+const AUDIT_KIND = { security: 'Logins & security', money: 'Money', order: 'Orders', setup: 'Settings', customer: 'Customers', other: 'Other' };
+async function activity() {
+  const f = state.actF || (state.actF = { kind: '', who: '', ref: '', failed: '' });
+  const q = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString();
+  const r = await api(`/api/audit?${q}`);
+  const show = (v) => (v && typeof v === 'object' ? Object.entries(v).map(([k, x]) => `<div><span class="muted">${esc(k)}:</span> ${esc(Array.isArray(x) ? x.join(', ') : typeof x === 'number' && /Paise$/.test(k) ? rupees(x) : typeof x === 'object' && x ? JSON.stringify(x) : String(x ?? '—'))}</div>`).join('') : '');
+  view.innerHTML = `
+    <h1>Activity <b class="p">log</b></h1>
+    <p class="kicker">Every login, bill, payment, refund and change, with who did it. Entries can't be edited or deleted.</p>
+    <div class="card"><div class="row">
+      <div><label for="ak">Show</label><select id="ak"><option value="">Everything</option>${Object.entries(AUDIT_KIND).map(([k, t]) => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div><label for="aw">Who</label><select id="aw"><option value="">Anyone</option>${r.people.map((p) => `<option ${f.who === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></div></div>
+      <div class="row" style="margin-top:10px"><div><label for="ar">Bill / receipt / booking no.</label><input id="ar" type="search" value="${esc(f.ref)}" placeholder="WB-0012"></div>
+      <div><label>&nbsp;</label><label class="mini" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="af" ${f.failed ? 'checked' : ''} style="width:auto"> Only failed attempts</label></div></div>
+      <button class="btn black block" id="verify" type="button" style="margin-top:12px">Check the log has not been tampered with</button><p id="vres" class="mono" style="font-size:13px;margin:8px 0 0"></p></div>
+    <div class="list">${r.rows.length ? r.rows.map((e) => `
+      <div class="card audit ${e.ok === false ? 'bad' : ''}">
+        <div class="l1"><b>${esc(e.action)}</b><span class="mono muted">${fmtTime(e.at)}</span></div>
+        <div class="mono muted" style="font-size:12px">${esc(e.by?.name || 'system')}${e.by?.role && e.by.role !== 'customer' ? ` (${esc(e.by.role)})` : ''}${e.ref ? ` · ${esc(e.ref)}` : ''}${e.ip ? ` · ${esc(e.ip)}` : ''} · #${e.seq}</div>
+        ${e.summary ? `<div style="font-size:13px;margin-top:4px">${esc(e.summary)}</div>` : ''}
+        ${e.before && Object.keys(e.before).length ? `<details><summary>Before → after</summary><div class="diff"><div><b>Before</b>${show(e.before)}</div><div><b>After</b>${show(e.after)}</div></div></details>`
+    : e.after && Object.keys(e.after).length ? `<details><summary>Details</summary><div class="diff one">${show(e.after)}</div></details>` : ''}
+      </div>`).join('') : none('Nothing matches.')}</div>`;
+  const set = (k, v) => { f[k] = v; activity(); };
+  $('#ak').onchange = (e) => set('kind', e.target.value);
+  $('#aw').onchange = (e) => set('who', e.target.value);
+  $('#ar').onchange = (e) => set('ref', e.target.value.trim());
+  $('#af').onchange = (e) => set('failed', e.target.checked ? '1' : '');
+  $('#verify').onclick = () => act(async () => {
+    $('#vres').textContent = 'Checking every entry…';
+    const v = await api('/api/audit/verify');
+    $('#vres').innerHTML = v.ok ? `<span style="color:var(--ok)">All ${v.count} entries are intact.</span>` : `<span style="color:var(--warn)">Problem: ${esc(v.reason)}. Entries from #${v.brokenAt} on can't be trusted. Tell your developer and keep the nightly backups.</span>`;
+  });
+}
+
+// ---------- customer issues (staff) ----------
+async function issues() {
+  const v = state.issueView || 'open';
+  const list = await api(`/api/issues?status=${v}`);
+  view.innerHTML = `
+    <h1>Customer <b class="p">issues</b></h1>
+    <p class="kicker">Problems customers reported from their bill or account</p>
+    <div class="chips" id="iv" style="margin-bottom:12px">${[['open', 'Open'], ['resolved', 'Resolved']].map(([k, t]) => `<button type="button" data-v="${k}" class="${v === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div class="list">${list.length ? list.map((i) => `
+      <div class="card">
+        <div class="l1"><b>${esc(i.issueNo)} · ${esc(i.topic)}</b><span class="mono muted">${fmtTime(i.createdAt)}</span></div>
+        <div class="mono muted" style="font-size:12px">${esc(i.customerName || '')} · ${esc(i.customerPhone)}${i.orderNo ? ` · ${esc(i.orderNo)}` : ''}</div>
+        <p style="margin:8px 0;font-size:14px">${esc(i.message)}</p>
+        ${i.status === 'open' ? `<div class="row"><input type="text" data-note="${i._id}" maxlength="200" placeholder="What was done (sent to the activity log)"><button class="btn black" data-res="${i._id}" type="button" style="flex:none">Mark resolved</button></div>
+          <a class="link" href="https://wa.me/91${esc(i.customerPhone)}" target="_blank" rel="noopener">Reply on WhatsApp</a>`
+    : `<div class="mono muted" style="font-size:12px">Resolved by ${esc(i.resolvedBy?.name || '')} · ${esc(i.resolution || '')}</div>`}
+      </div>`).join('') : none(v === 'open' ? 'No open issues.' : 'Nothing resolved yet.')}</div>`;
+  $('#iv').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) { state.issueView = b.dataset.v; issues(); } };
+  $$('[data-res]').forEach((b) => (b.onclick = () => act(async () => {
+    await api(`/api/issues/${b.dataset.res}`, { method: 'POST', body: { status: 'resolved', resolution: $(`[data-note="${b.dataset.res}"]`).value } });
+    toast('Marked resolved');
+    await issues();
+  })));
+}
+
 async function reconcile() {
   const day = state.rcDay || ymd();
   const r = await api(`/api/reconcile?date=${day}`);
@@ -1398,7 +1525,7 @@ async function reconcile() {
       ${ok ? '<p class="mono muted" style="font-size:13px;margin:6px 0 0">Every payment has a bill and a receipt number, and no online payment is missing.</p>'
     : `<ul class="plist">${r.problems.map((p) => `<li>${p.token ? `<a href="/b/${esc(p.token)}" target="_blank" rel="noopener">${esc(p.text)}</a>` : esc(p.text)}</li>`).join('')}</ul>`}</div>
     <div class="tiles">
-      <div class="tile"><div class="k">Received</div><div class="v">${rupees(r.total)}</div><div class="s">${r.count} receipt${r.count === 1 ? '' : 's'}</div></div>
+      <div class="tile"><div class="k">Received</div><div class="v">${rupees(r.total)}</div><div class="s">${r.count} receipt${r.count === 1 ? '' : 's'}${r.refundedPaise ? ` · ${rupees(r.refundedPaise)} refunded` : ''}</div></div>
       ${Object.entries(MODE).map(([k, t]) => `<div class="tile"><div class="k">${t}</div><div class="v">${rupees(r.totals[k] || 0)}</div></div>`).join('')}
       <div class="tile"><div class="k">Online, gateway vs bills</div><div class="v" style="color:${onlineOk ? 'inherit' : 'var(--warn)'}">${r.online.matched} / ${r.online.gateway}</div><div class="s">${r.online.failed.length} failed · ${r.online.expired} expired links</div></div>
       <div class="tile"><div class="k">Cash drawer</div><div class="v">${r.cashClose ? (r.cashClose.differencePaise ? `${r.cashClose.differencePaise > 0 ? '+' : ''}${rupees(r.cashClose.differencePaise)}` : 'Matched') : 'Not closed'}</div><div class="s">${r.cashClose ? `counted ${rupees(r.cashClose.countedPaise)}` : '<a href="#/cashbook">close it in Cash &amp; bank</a>'}</div></div>
@@ -1408,6 +1535,8 @@ async function reconcile() {
       ${r.payments.map((p) => `<tr><td><a href="/b/${esc(p.token)}/r/${esc(p.receiptNo || '')}" target="_blank" rel="noopener" class="mono">${esc(p.receiptNo || '—')}</a><br><small class="muted">${new Date(p.at).toLocaleTimeString('en-IN', { ...IST, hour: 'numeric', minute: '2-digit' })} · ${esc(p.by || '')}</small></td>
         <td>${esc(p.orderNo)}<br><small class="muted">${esc(p.customerName)}${p.balancePaise > 0 ? ` · ${rupees(p.balancePaise)} still due` : ''}</small></td>
         <td><span class="pill ${p.mode === 'cash' ? 'received' : 'delivered'}">${MODE[p.mode] || esc(p.mode)}</span></td><td class="r">${rupees(p.amountPaise)}</td></tr>`).join('')}</table>` : none('No payments this day.')}</div>
+    ${r.refunds.length ? `<h2>Refunds · ${rupees(r.refundedPaise)}</h2><div class="card"><table class="tbl"><tr><th>Refund</th><th>Bill</th><th>Mode</th><th class="r">Amount</th></tr>
+      ${r.refunds.map((f) => `<tr><td class="mono">${esc(f.refundNo)}<br><small class="muted">${esc(f.by || '')} · ${esc(f.reason || '')}</small></td><td>${esc(f.orderNo)}<br><small class="muted">${esc(f.customerName)}</small></td><td>${esc((f.mode || '').toUpperCase())}</td><td class="r">−${rupees(f.amountPaise)}</td></tr>`).join('')}</table></div>` : ''}
     ${r.online.failed.length ? `<h2>Failed online payments · ${r.online.failed.length}</h2><div class="card"><table class="tbl"><tr><th>Time</th><th>Bill</th><th>Why</th><th class="r">Amount</th></tr>
       ${r.online.failed.map((f) => `<tr><td class="mono">${new Date(f.at).toLocaleTimeString('en-IN', { ...IST, hour: 'numeric', minute: '2-digit' })}</td><td>${esc(f.orderNo || '—')}</td><td>${esc(f.reason || '')}${f.method ? ` <small class="muted">(${esc(f.method)})</small>` : ''}</td><td class="r">${rupees(f.amountPaise || 0)}</td></tr>`).join('')}</table>
       <p class="mono muted" style="font-size:12px;margin:8px 0 0">No money is recorded for these. The customer can try again from the bill link.</p></div>` : ''}
@@ -1852,7 +1981,12 @@ async function system() {
     <h1>System <b class="p">health</b></h1>
     <p class="kicker">Version ${esc(s.version)} · running for ${s.uptimeMin < 120 ? `${s.uptimeMin} min` : `${Math.round(s.uptimeMin / 60)} h`}</p>
     <div class="tiles">
-      <div class="tile"><div class="k">Server &amp; database</div><div class="v" style="color:#15803d">Working</div><div class="s">Checked every hour by GitHub</div></div>
+      <div class="tile"><div class="k">Server &amp; database</div><div class="v" style="color:${s.dbState === 'connected' ? '#15803d' : 'var(--warn)'}">${s.dbState === 'connected' ? 'Working' : 'Database down'}</div><div class="s">database answered in ${s.dbPingMs} ms · checked hourly by GitHub</div></div>
+      <div class="tile ${s.speed.p95 > 1500 ? 'accent' : ''}"><div class="k">Speed</div><div class="v">${s.speed.p50} ms</div><div class="s">typical · slowest 5% ${s.speed.p95} ms (${s.speed.calls} calls)</div></div>
+      <div class="tile ${s.whatsapp.failed ? 'accent' : ''}"><div class="k">WhatsApp this week</div><div class="v">${s.whatsapp.sent} sent</div><div class="s">${s.whatsapp.failed} failed</div></div>
+      <div class="tile ${s.payments.unmatched || s.payments.failed ? 'accent' : ''}"><div class="k">Online payments this week</div><div class="v">${s.payments.failed} failed</div><div class="s">${s.payments.unmatched} not matched to a bill · <a href="#/reconcile">check</a></div></div>
+      <div class="tile ${s.failedLogins > 10 ? 'accent' : ''}"><div class="k">Failed logins this week</div><div class="v">${s.failedLogins}</div><div class="s"><a href="#/activity">activity log</a></div></div>
+      <div class="tile ${s.openIssues ? 'accent' : ''}"><div class="k">Open customer issues</div><div class="v">${s.openIssues}</div><div class="s"><a href="#/issues">see them</a></div></div>
       <div class="tile"><div class="k">Storage used</div><div class="v">${s.dbMB == null ? '—' : `${s.dbMB} MB`}</div><div class="s">${used == null ? '' : `${used}% of the free ${s.dbLimitMB} MB`}</div></div>
       <div class="tile ${ago == null || ago > 30 ? 'accent' : ''}"><div class="k">Last nightly backup</div><div class="v">${ago == null ? 'Never' : ago < 1 ? 'Just now' : `${ago} h ago`}</div><div class="s">${s.backupKey ? 'Backup key is set' : 'Backup key not created'}</div></div>
       <div class="tile"><div class="k">Problems this week</div><div class="v">${s.errors.length}</div><div class="s">${queue().length} bill${queue().length === 1 ? '' : 's'} waiting on this device</div></div>
@@ -1865,6 +1999,10 @@ async function system() {
       <button class="btn ${s.backupKey ? 'ghost' : 'black'} block" id="mkKey">${s.backupKey ? 'Create a new backup key (the old one stops working)' : 'Create backup key'}</button>
       <a class="btn ghost block" href="/api/export/backup.json" style="margin-top:8px">Download a backup now</a>
     </div>
+    ${s.whatsapp.recentFailures.length ? `<h2>WhatsApp messages that failed</h2><div class="card">${s.whatsapp.recentFailures.map((n) => `<div class="kv"><span>${fmtTime(n.at)} · ${esc(n.kind)} · ${esc(n.phone || '')}<br><small class="muted">${esc(n.error || '')}</small></span><span>${esc(n.ref || '')}</span></div>`).join('')}</div>` : ''}
+    <h2>Slowest parts of the app</h2>
+    <div class="card">${s.speed.routes.length ? `<table class="tbl"><tr><th>What</th><th class="r">Calls</th><th class="r">Typical</th><th class="r">Slow 5%</th><th class="r">Errors</th></tr>${s.speed.routes.map((r) => `<tr><td class="mono" style="font-size:12px">${esc(r.route)}</td><td class="r">${r.calls}</td><td class="r">${r.p50} ms</td><td class="r">${r.p95} ms</td><td class="r">${r.errors}</td></tr>`).join('')}</table>
+      <p class="mono muted" style="font-size:12px;margin:8px 0 0">Since the server last started (${fmtTime(s.speed.since)}). On the free plan the first request after a quiet spell is slow while the server wakes up.</p>` : none('No calls yet since the server started.')}</div>
     <h2>Problems in the last 7 days</h2>
     <div class="card">${s.errors.map((e) => `<div class="kv"><span>${fmtTime(e.at)} · ${e.source === 'app' ? 'App' : 'Server'}${e.user ? ` · ${esc(e.user)}` : ''}<br><small class="muted">${esc(e.message)}${e.where ? ` · ${esc(e.where)}` : ''}</small></span><span></span></div>`).join('') || '<p class="mono muted" style="margin:0;font-size:13px">No problems. 👍</p>'}</div>`;
   $('#mkKey').onclick = () => act(async () => {

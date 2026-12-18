@@ -349,3 +349,14 @@ body.staging .top { top: 22px; }
 .brand img.wordmark { border: 0; border-radius: 0; background: none; object-fit: contain; width: auto; }
 .plist { margin: 8px 0 0; padding-left: 18px; font-size: 14px; line-height: 1.5; }
 .plist a { color: var(--ink); }
+.card.audit { padding: 12px 14px; }
+.card.audit.bad { border-color: var(--warn); }
+.card.audit .l1 { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.card.audit details { margin-top: 6px; font-size: 12px; }
+.card.audit summary { cursor: pointer; color: var(--pink-ink); }
+.diff { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; font-size: 12px; word-break: break-word; }
+.diff.one { grid-template-columns: 1fr; }
+.diff b { display: block; margin-bottom: 2px; }
+.card.attn { border-color: var(--pink-line); background: var(--pink-soft); }
+.card.attn a.kv { color: var(--ink); text-decoration: none; padding: 8px 0; border-top: 1px dashed var(--pink-line); }
+.card.attn a.kv:first-child { border-top: 0; }

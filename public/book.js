@@ -33,7 +33,12 @@ $('#f').onsubmit = async (e) => {
   }
   $('#go').disabled = true;
   try {
-    const r = await fetch('/api/public/book', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let r;
+    try {
+      r = await fetch('/api/public/book', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    } catch {
+      throw new Error('No internet right now. Check your connection and tap Book pickup again. You will not be booked twice.');
+    }
     const data = await r.json().catch(() => ({}));
     if (!r.ok && r.status >= 500) throw new Error('The shop server is busy. Please try again in a moment.');
     if (!r.ok) throw new Error(r.status === 429 ? 'Too many bookings from this phone. Please call the shop.' : data.error || 'Could not book. Please try again.');

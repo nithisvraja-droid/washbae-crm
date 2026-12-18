@@ -12,6 +12,7 @@ const userSchema = new Schema(
     role: { type: String, enum: ['owner', 'staff'], default: 'staff' },
     pinKey: { type: String, required: true, unique: true }, // HMAC of the PIN, never the PIN itself
     canDiscount: { type: Boolean, default: false },
+    canEdit: { type: Boolean, default: false }, // may change a saved bill (always with a reason, always logged)
     active: { type: Boolean, default: true },
     builtIn: { type: Boolean, default: false }, // accounts created from OWNER_PIN / STAFF_PIN
     // Two-step login with an authenticator app (optional, for the owner).
@@ -92,6 +93,12 @@ const paymentSchema = new Schema(
   },
   { _id: false }
 );
+// Money given back to the customer. paidPaise on the order is what the shop keeps: payments minus refunds.
+const refundSchema = new Schema(
+  { refundNo: String, amountPaise: Number, mode: { type: String, enum: ['cash', 'upi', 'card', 'online'] }, ofReceipt: String,
+    gatewayId: String, reason: String, at: { type: Date, default: Date.now }, by: who },
+  { _id: false }
+);
 const historySchema = new Schema({ status: String, at: { type: Date, default: Date.now }, by: who, note: String, machine: String }, { _id: false });
 const feedbackSchema = new Schema({ rating: { type: Number, min: 1, max: 5 }, comment: String, at: { type: Date, default: Date.now } }, { _id: false });
 
@@ -121,6 +128,9 @@ const orderSchema = new Schema(
     paidPaise: { type: Number, default: 0 },
     balancePaise: { type: Number, required: true },
     payments: [paymentSchema],
+    refunds: [refundSchema],
+    refundedPaise: { type: Number, default: 0 },
+    editCount: { type: Number, default: 0 },
     status: { type: String, enum: STATUSES, default: 'received' },
     history: [historySchema],
     cancelReason: String,
@@ -305,6 +315,47 @@ const paymentEventSchema = new Schema({
 paymentEventSchema.index({ at: -1 });
 export const PaymentEvent = model('PaymentEvent', paymentEventSchema);
 
+// Audit log: one entry per action, never changed or deleted. Each entry carries the hash of the one
+// before it, so editing or removing any entry breaks the chain and the owner's check shows where.
+const auditSchema = new Schema({
+  seq: { type: Number, required: true, unique: true },
+  at: { type: Date, required: true },
+  action: { type: String, required: true },
+  kind: { type: String, enum: ['security', 'money', 'order', 'setup', 'customer', 'other'], default: 'other' },
+  by: { id: String, name: String, role: String },
+  ip: String,
+  ref: String, // bill, receipt, booking or other number the action was about
+  summary: String,
+  before: Schema.Types.Mixed,
+  after: Schema.Types.Mixed,
+  ok: { type: Boolean, default: true },
+  prevHash: String,
+  hash: { type: String, required: true },
+}, { versionKey: false, minimize: false });
+auditSchema.index({ at: -1 });
+auditSchema.index({ kind: 1, at: -1 });
+auditSchema.index({ 'by.name': 1, at: -1 });
+auditSchema.index({ ref: 1 });
+const frozen = function () { throw new Error('Audit entries cannot be changed or deleted'); };
+for (const op of ['updateOne', 'updateMany', 'findOneAndUpdate', 'findOneAndReplace', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndDelete']) {
+  auditSchema.pre(op, frozen);
+}
+auditSchema.pre('save', function (next) { if (!this.isNew) return next(new Error('Audit entries cannot be changed')); next(); });
+export const AuditLog = model('AuditLog', auditSchema);
+
+// A problem a customer reported (damage, missing item, delay, billing). Staff resolve it from the Issues page.
+export const ISSUE_TOPICS = ['Damage or stain', 'Missing item', 'Delay', 'Billing or payment', 'Other'];
+const issueSchema = new Schema({
+  issueNo: { type: String, required: true, unique: true }, customerPhone: String, customerName: String,
+  orderNo: String, order: { type: Schema.Types.ObjectId, ref: 'Order' }, topic: { type: String, enum: ISSUE_TOPICS }, message: String,
+  status: { type: String, enum: ['open', 'resolved'], default: 'open' }, resolution: String, resolvedBy: who, resolvedAt: Date,
+}, { timestamps: true });
+issueSchema.index({ status: 1, createdAt: -1 });
+export const Issue = model('Issue', issueSchema);
+export async function nextIssueNo() {
+  return `IS-${String(await next('issue')).padStart(4, '0')}`;
+}
+
 // Atomic counters: two bills or receipts at the same moment never share a number.
 async function next(name) {
   const c = await Counter.findOneAndUpdate({ _id: name }, { $inc: { seq: 1 } }, { upsert: true, new: true });
@@ -322,6 +373,9 @@ export async function nextExpenseNo() {
 }
 export async function nextCashNo() {
   return `C-${String(await next('cash')).padStart(4, '0')}`;
+}
+export async function nextRefundNo() {
+  return `RF-${String(await next('refund')).padStart(4, '0')}`;
 }
 export async function nextReceiptNo() {
   return `R-${String(await next('receipt')).padStart(4, '0')}`;

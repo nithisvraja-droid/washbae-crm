@@ -8,10 +8,10 @@ import { computeTotals, InputError } from '../server/bill.js';
 
 const at = (s) => new Date(`${s}+05:30`);
 const L = ledgerNames();
-const order = (seq, total, { rate = 18, status = 'received', pays = [], gstin: g, day = '2026-12-10T11:00:00' } = {}) => ({
+const order = (seq, total, { rate = 18, status = 'received', pays = [], refunds = [], gstin: g, day = '2026-12-10T11:00:00' } = {}) => ({
   _id: `o${seq}`, seq, orderNo: `WB-${String(seq).padStart(4, '0')}`, customerName: `Cust ${seq}`, customerPhone: '98420112' + String(seq).padStart(2, '0'),
   status, createdAt: at(day), items: [{ name: 'Shirt – Wash & Iron', qty: 2 }], ...computeTotals(total, 0, rate, true), customerGstin: g,
-  payments: pays.map(([amountPaise, mode, when], i) => ({ receiptNo: `R-${seq}${i}`, amountPaise, mode, at: at(when || day) })),
+  payments: pays.map(([amountPaise, mode, when], i) => ({ receiptNo: `R-${seq}${i}`, amountPaise, mode, at: at(when || day) })), refunds,
 });
 const expense = (no, category, amount, { rate = 0, itc = false, supplier, pays, recovered = 0, interState = false, day = '2026-12-11T10:00:00', voided } = {}) => {
   const g = splitGst(amount, rate, { interState });
@@ -99,7 +99,7 @@ test('GST summary: B2B, B2C by rate, SAC summary, document range, ITC and set-of
 });
 
 test('Tally vouchers all balance, with the right types and Tally sign rules', () => {
-  const orders = [order(1, 11800, { pays: [[11800, 'upi']] }), order(2, 5900, { gstin: '33AAAAA0000A1Z5' }), order(3, 100, { status: 'cancelled', pays: [[100, 'cash']] })];
+  const orders = [order(1, 11800, { pays: [[11800, 'upi']] }), order(2, 5900, { gstin: '33AAAAA0000A1Z5' }), order(3, 100, { status: 'cancelled', pays: [[100, 'cash']], refunds: [{ refundNo: 'RF-0001', amountPaise: 100, mode: 'cash', reason: 'cancelled', at: at('2026-12-12T19:00:00') }] })];
   const expenses = [
     expense('E-1', 'detergent', 11800, { rate: 18, itc: true, supplier: { name: 'Chem & Co', gstin: '33ABCDE1234F1Z5' }, pays: [[5000, 'bank']] }),
     expense('E-2', 'salary', 1200000, { recovered: 200000, staff: { name: 'Meena' } }),
@@ -108,7 +108,11 @@ test('Tally vouchers all balance, with the right types and Tally sign rules', ()
   const entries = [{ _id: 'c1', no: 'C-0001', type: 'deposit', amountPaise: 3000, at: at('2026-12-12T18:00:00') }, { _id: 'c2', no: 'C-0002', type: 'adjust', amountPaise: -200, at: at('2026-12-12T21:00:00') }];
   const v = tallyVouchers({ orders, expenses, entries, L });
   const types = v.map((x) => x.type).sort();
-  assert.deepEqual(types, ['Contra', 'Payment', 'Payment', 'Payment', 'Purchase', 'Receipt', 'Sales', 'Sales']);
+  // The cancelled bill has no sale, but its payment and its refund both happened, so both are exported.
+  assert.deepEqual(types, ['Contra', 'Payment', 'Payment', 'Payment', 'Payment', 'Purchase', 'Receipt', 'Receipt', 'Sales', 'Sales']);
+  const refund = v.find((x) => x.number === 'RF-0001');
+  assert.equal(refund.type, 'Payment');
+  assert.equal(refund.lines.reduce((n, l) => n + l.paise, 0), 0);
   const sale = v.find((x) => x.number === 'WB-0001');
   assert.deepEqual(sale.lines.map(({ bill, ...l }) => l), [{ ledger: 'Laundry Customers', paise: 11800 }, { ledger: 'Laundry Services', paise: -10000 }, { ledger: 'Output CGST', paise: -900 }, { ledger: 'Output SGST', paise: -900 }]);
   assert.deepEqual(sale.lines[0].bill, { name: 'WB-0001', type: 'New Ref' });

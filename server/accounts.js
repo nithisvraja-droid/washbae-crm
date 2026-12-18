@@ -90,9 +90,12 @@ export const ENTRY_TYPES = Object.keys(CASH_TYPES);
 export function movements({ orders = [], expenses = [], entries = [] }) {
   const out = [];
   for (const o of orders) {
-    if (o.status === 'cancelled') continue;
+    // A cancelled bill only has money on it if it was paid and then refunded: both really happened, so both count.
     for (const p of o.payments || []) {
       out.push({ at: new Date(p.at), account: accountOf(p.mode), amountPaise: p.amountPaise, kind: 'receipt', ref: p.receiptNo || o.orderNo, text: `${o.orderNo} · ${o.customerName}` });
+    }
+    for (const r of o.refunds || []) {
+      out.push({ at: new Date(r.at), account: accountOf(r.mode), amountPaise: -r.amountPaise, kind: 'refund', ref: r.refundNo, text: `Refund · ${o.orderNo} · ${o.customerName}` });
     }
   }
   for (const e of expenses.filter(live)) {
@@ -220,16 +223,22 @@ export const supplierLedger = (s) => (s?.gstin ? `${s.name} [${s.gstin}]` : s?.n
 export function tallyVouchers({ orders = [], expenses = [], entries = [], L, customerMode = 'single' }) {
   const v = [];
   for (const o of orders) {
-    if (o.status === 'cancelled') continue;
     const party = partyLedger(o, L, customerMode);
+    const money = () => {
+      for (const p of o.payments || []) {
+        v.push({ id: `r-${o._id}-${p.receiptNo}`, type: 'Receipt', date: p.at, number: p.receiptNo, party, narration: `${p.receiptNo} for ${o.orderNo} · ${p.mode.toUpperCase()}`, lines: [{ ledger: L[accountOf(p.mode)], paise: p.amountPaise }, { ledger: party, paise: -p.amountPaise, bill: { name: o.orderNo, type: 'Agst Ref' } }] });
+      }
+      for (const r of o.refunds || []) {
+        v.push({ id: `rf-${o._id}-${r.refundNo}`, type: 'Payment', date: r.at, number: r.refundNo, party, narration: `Refund ${r.refundNo} for ${o.orderNo} · ${r.mode.toUpperCase()} · ${r.reason || ''}`, lines: [{ ledger: party, paise: r.amountPaise, bill: { name: o.orderNo, type: 'Agst Ref' } }, { ledger: L[accountOf(r.mode)], paise: -r.amountPaise }] });
+      }
+    };
+    if (o.status === 'cancelled') { money(); continue; } // no sale, but money in and back out still happened
     const lines = [{ ledger: party, paise: o.totalPaise, bill: { name: o.orderNo, type: 'New Ref' } }, { ledger: L.sales, paise: -(o.taxablePaise ?? o.totalPaise) }];
     if (o.cgstPaise) lines.push({ ledger: L.outCgst, paise: -o.cgstPaise });
     if (o.sgstPaise) lines.push({ ledger: L.outSgst, paise: -o.sgstPaise });
     const items = (o.items || []).map((i) => `${i.qty} x ${i.name}`).join(', ');
     v.push({ id: `o-${o._id}`, type: 'Sales', date: o.createdAt, number: o.orderNo, party, narration: `${o.orderNo} · ${o.customerName} ${o.customerPhone || ''} · ${items}${o.discountPaise ? ` · discount ${amt(o.discountPaise)}` : ''}`, lines });
-    for (const p of o.payments || []) {
-      v.push({ id: `r-${o._id}-${p.receiptNo}`, type: 'Receipt', date: p.at, number: p.receiptNo, party, narration: `${p.receiptNo} for ${o.orderNo} · ${p.mode.toUpperCase()}`, lines: [{ ledger: L[accountOf(p.mode)], paise: p.amountPaise }, { ledger: party, paise: -p.amountPaise, bill: { name: o.orderNo, type: 'Agst Ref' } }] });
-    }
+    money();
   }
   for (const e of expenses.filter(live)) {
     const c = CATEGORY[e.category] || CATEGORY.other;

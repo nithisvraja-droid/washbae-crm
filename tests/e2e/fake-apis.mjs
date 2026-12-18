@@ -14,6 +14,7 @@ const HOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || 'test_webhook_secret'
 const messages = [];
 const links = new Map();
 const sentHooks = new Map(); // payment id -> raw webhook body, for replays
+const refunds = [];
 let n = 0;
 const id = (p) => `${p}_${Date.now().toString(36)}${(n++).toString(36)}`;
 const hex = (key, s) => createHmac('sha256', key).update(s).digest('hex');
@@ -54,6 +55,14 @@ http.createServer(async (req, res) => {
       links.set(l.id, l);
       return json(res, 200, l);
     }
+    const rf = p.match(/^\/razorpay\/v1\/payments\/([\w-]+)\/refund$/);
+    if (req.method === 'POST' && rf) {
+      if (!sentHooks.has(rf[1])) return json(res, 400, { error: { description: 'The payment id provided is invalid' } });
+      const b = JSON.parse(await readBody(req));
+      const r = { id: id('rfnd'), payment_id: rf[1], amount: b.amount, status: 'processed', notes: b.notes };
+      refunds.push(r);
+      return json(res, 200, r);
+    }
     const lm = p.match(/^\/razorpay\/v1\/payment_links\/([\w-]+)$/);
     if (lm) { const l = links.get(lm[1]); return l ? json(res, 200, l) : json(res, 404, { error: { description: 'not found' } }); }
 
@@ -92,6 +101,7 @@ http.createServer(async (req, res) => {
       return json(res, 200, { status: r.status });
     }
     if (p === '/_payments') return json(res, 200, [...sentHooks.keys()]);
+    if (p === '/_refunds') return json(res, 200, refunds);
     if (p === '/_health') return json(res, 200, { ok: true });
     json(res, 404, { error: 'unknown' });
   } catch (e) {

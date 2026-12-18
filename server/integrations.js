@@ -122,8 +122,13 @@ export function waPayload(phone, kind, params) {
   };
 }
 
+// The test copy (APP_ENV=staging) only messages the numbers in TEST_PHONES, so a real customer never
+// gets a message from it, even if real customer data was copied there.
+export const blockedOnStaging = (phone) => process.env.APP_ENV === 'staging'
+  && !String(process.env.TEST_PHONES || '').split(',').map((x) => x.replace(/\D/g, '').slice(-10)).includes(String(phone).replace(/\D/g, '').slice(-10));
 export async function sendWhatsApp(phone, kind, params, fetchImpl = fetch) {
   if (!config().whatsapp) return { ok: false, skipped: true, error: 'WhatsApp is not set up' };
+  if (blockedOnStaging(phone)) return { ok: false, skipped: true, error: 'Test copy: only TEST_PHONES get messages' };
   const url = `${WA_BASE}/${env('WA_API_VERSION') || 'v23.0'}/${env('WA_PHONE_ID')}/messages`;
   try {
     const r = await fetchImpl(url, {
@@ -133,15 +138,16 @@ export async function sendWhatsApp(phone, kind, params, fetchImpl = fetch) {
       signal: AbortSignal.timeout(10000),
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) return { ok: false, error: data?.error?.message || `WhatsApp error ${r.status}` };
+    if (!r.ok) return { ok: false, error: data?.error?.message || `WhatsApp error ${r.status}`, retry: r.status === 429 || r.status >= 500 };
     return { ok: true, id: data?.messages?.[0]?.id };
   } catch (e) {
-    return { ok: false, error: e.message };
+    return { ok: false, error: e.message, retry: true }; // network trouble or timeout: worth another try
   }
 }
 
 export async function sendSmsOtp(phone, code, fetchImpl = fetch) {
   if (!config().sms) return { ok: false, skipped: true, error: 'SMS is not set up' };
+  if (blockedOnStaging(phone)) return { ok: false, skipped: true, error: 'Test copy: only TEST_PHONES get messages' };
   const q = new URLSearchParams({ template_id: env('MSG91_OTP_TEMPLATE_ID'), mobile: `91${phone}`, otp: code });
   try {
     const r = await fetchImpl(`https://control.msg91.com/api/v5/otp?${q}`, {
@@ -197,6 +203,9 @@ export async function createPaymentLink({ order, amountPaise, callbackUrl, shopN
     },
   }, fetchImpl);
 }
+/** Sends money back to the customer for an online payment. Razorpay returns the refund (id, status). */
+export const createRefund = (paymentId, amountPaise, notes, fetchImpl = fetch) => rzp(`/payments/${encodeURIComponent(paymentId)}/refund`,
+  { method: 'POST', body: { amount: amountPaise, speed: 'normal', notes } }, fetchImpl);
 export const fetchPaymentLink = (id, fetchImpl = fetch) => rzp(`/payment_links/${encodeURIComponent(id)}`, {}, fetchImpl);
 
 /** Checks the signature Razorpay adds when it sends the customer back to the bill page. */
