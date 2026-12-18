@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import {
-  User, Settings, Order, Price, Job, Customer, Otp, Notice, STAGES, nextOrderNo, nextReceiptNo, nextJobNo, getSettings, seedPrices,
+  User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, STAGES, nextOrderNo, nextReceiptNo, nextJobNo, getSettings, seedPrices,
 } from './models.js';
 import {
   InputError, normalizePhone, priceItems, computeTotals, dueDate, istDayRange, istDateRange, istYmd, rupees, formatDate,
@@ -19,6 +19,7 @@ import {
 import { writeInvoicePdf } from './pdf.js';
 import { mountBooks } from './books.js';
 import { gstin as checkGstin } from './accounts.js';
+import { EJSON } from 'bson';
 import {
   config as integrations, otpEnabled, sendWhatsApp, sendOtp, createPaymentLink, fetchPaymentLink, verifyLinkCallback, verifyWebhook,
   setStoredKeys, keySource, KEY_NAMES, SECRET_KEYS, templateStatus, createTemplates, sendTestWhatsApp, testRazorpay,
@@ -164,7 +165,11 @@ const msg = {
   },
 };
 
-app.get('/healthz', (req, res) => res.json({ ok: mongoose.connection.readyState === 1 }));
+app.get('/healthz', wrap(async (req, res) => {
+  let db = mongoose.connection.readyState === 1;
+  if (db) { try { await mongoose.connection.db.admin().ping(); } catch { db = false; } }
+  res.status(db ? 200 : 503).json({ ok: db, version: String(process.env.RENDER_GIT_COMMIT || 'dev').slice(0, 7), uptimeMin: Math.round(process.uptime() / 60) });
+}));
 
 // ---------- session ----------
 const publicShop = (s) => ({
@@ -306,7 +311,9 @@ app.get('/api/customers/lookup', needLogin, wrap(async (req, res) => {
   const last = await Order.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean();
   const job = last ? null : await Job.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean();
   const src = last || job;
-  res.json(src ? { name: src.customerName, address: src.address || '' } : null);
+  if (src) return res.json({ name: src.customerName, address: src.address || '' });
+  const c = await Customer.findOne({ phone }).select('name addresses').lean(); // imported or app-only customers
+  res.json(c?.name ? { name: c.name, address: c.addresses?.[0] || '' } : null);
 }));
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 app.get('/api/customers', needLogin, wrap(async (req, res) => {
@@ -343,6 +350,16 @@ app.get('/api/customers/:phone', needLogin, wrap(async (req, res) => {
 app.post('/api/orders', needLogin, wrap(async (req, res) => {
   const b = req.body || {};
   const s = await shop();
+  // Bills made offline are sent again until the server answers; the same clientId always gives back the same bill.
+  const clientId = /^[A-Za-z0-9-]{8,64}$/.test(String(b.clientId || '')) ? String(b.clientId) : undefined;
+  if (clientId) {
+    const dup = await Order.findOne({ clientId }).lean();
+    if (dup) return res.status(200).json(view(dup, req));
+  }
+  // When the bill was really made (offline bills sync later). Only the last 3 days are accepted.
+  let billedAt = new Date();
+  const off = b.offlineAt ? new Date(b.offlineAt) : null;
+  if (off && !Number.isNaN(off.getTime()) && off < new Date(Date.now() - 60000) && off > new Date(Date.now() - 3 * 86400000)) billedAt = off;
   const customerName = text(b.customerName, 60, 'the customer name', true);
   const customerPhone = normalizePhone(b.customerPhone);
   const list = (await Price.find({ active: true }).lean()).map((p) => ({ ...p, code: String(p._id) }));
@@ -361,7 +378,7 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
     const amountPaise = parseRupees(b.payment.amount);
     if (amountPaise > t.totalPaise) throw new InputError('Advance is more than the bill total');
     if (!['cash', 'upi', 'card'].includes(b.payment.mode)) throw new InputError('Choose cash, UPI or card');
-    payments.push({ receiptNo: await nextReceiptNo(), amountPaise, mode: b.payment.mode, at: new Date(), by: me(req) });
+    payments.push({ receiptNo: await nextReceiptNo(), amountPaise, mode: b.payment.mode, at: billedAt, by: me(req) });
   }
   let job = null;
   if (b.jobId) {
@@ -369,15 +386,31 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
     if (!job) throw new InputError('That pickup is already closed');
   }
   const paidPaise = payments.reduce((n, p) => n + p.amountPaise, 0);
+  const customerGstin = checkGstin(b.customerGstin, 'Customer GSTIN') || undefined;
+  const address = text(b.address || job?.address, 200, 'address');
+  const notes = text(b.notes, 300, 'garment notes');
   const { seq, orderNo } = await nextOrderNo();
-  const order = await Order.create({
-    orderNo, seq, customerName, customerPhone, customerGstin: checkGstin(b.customerGstin, 'Customer GSTIN') || undefined, items, ...t, gstin: t.gstPaise > 0 ? s.gstin : '',
-    paidPaise, balancePaise: t.totalPaise - paidPaise, payments,
-    status: 'received', stage: 'received', history: [{ status: 'received', by: me(req) }],
-    address: text(b.address || job?.address, 200, 'address'),
-    notes: text(b.notes, 300, 'garment notes'), verified: Boolean(b.verified),
-    dueDate: dueDate(new Date(), days), token: randomBytes(16).toString('base64url'), createdBy: me(req),
-  });
+  let order;
+  try {
+    order = await Order.create({
+      orderNo, seq, clientId, customerName, customerPhone, customerGstin, items, ...t, gstin: t.gstPaise > 0 ? s.gstin : '',
+      paidPaise, balancePaise: t.totalPaise - paidPaise, payments,
+      status: 'received', stage: 'received', history: [{ status: 'received', by: me(req), at: billedAt, ...(billedAt < new Date(Date.now() - 60000) ? { note: 'Billed offline' } : {}) }],
+      address, notes, verified: Boolean(b.verified),
+      dueDate: dueDate(billedAt, days), token: randomBytes(16).toString('base64url'), createdBy: me(req),
+    });
+  } catch (e) {
+    // Two copies of the same offline bill arrived together: return the one that won.
+    if (e?.code === 11000 && clientId) {
+      const dup = await Order.findOne({ clientId }).lean();
+      if (dup) return res.status(200).json(view(dup, req));
+    }
+    throw e;
+  }
+  if (billedAt < new Date(Date.now() - 60000)) {
+    await Order.collection.updateOne({ _id: order._id }, { $set: { createdAt: billedAt } });
+    order.createdAt = billedAt;
+  }
   await Customer.updateOne({ phone: customerPhone }, { $setOnInsert: { name: customerName, addresses: order.address ? [order.address] : [] } }, { upsert: true }).catch(() => {});
   if (job) {
     await Job.updateOne({ _id: job._id }, {
@@ -650,21 +683,46 @@ app.get('/api/reports/day', needLogin, needOwner, wrap(async (req, res) => {
 }));
 
 // Full backup the owner can download and keep (no PIN keys, secrets or integration keys).
-app.get('/api/export/backup.json', needLogin, needOwner, wrap(async (req, res) => {
+// Full backup in MongoDB Extended JSON, so ids, dates and numbers come back exactly (scripts/restore.mjs).
+// The owner can download it; the nightly GitHub job uses the backup key instead of a login.
+const BACKUP_SETS = [
+  ['users', User], ['prices', Price], ['customers', Customer], ['jobs', Job], ['orders', Order], ['counters', Counter],
+  ['suppliers', Supplier], ['expenses', Expense], ['cashentries', CashEntry], ['cashcloses', CashClose],
+  ['stockitems', StockItem], ['stockmoves', StockMove], ['tallyexports', TallyExport],
+];
+const backupAuth = wrap(async (req, res, next) => {
+  const key = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  if (key) {
+    const s = await Settings.findById('shop').select('+backupKeyHash').lean();
+    if (s?.backupKeyHash && same(createHash('sha256').update(key).digest('hex'), s.backupKeyHash)) { req.byKey = true; return next(); }
+    return res.status(401).json({ error: 'Wrong backup key' });
+  }
+  return needLogin(req, res, () => needOwner(req, res, next));
+});
+app.get('/api/export/backup.json', backupAuth, wrap(async (req, res) => {
   res.set('Content-Type', 'application/json; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="washbae-backup-${istYmd()}.json"`);
-  res.write(`{"exportedAt":${JSON.stringify(new Date())},"settings":${JSON.stringify(await Settings.findById('shop').lean())},`);
-  res.write(`"users":${JSON.stringify(await User.find().select('-pinKey').lean())},"prices":${JSON.stringify(await Price.find().lean())},`);
-  for (const [name, M] of [['customers', Customer], ['jobs', Job], ['orders', Order]]) {
-    res.write(`"${name}":[`);
-    let first = true;
-    for await (const d of M.find().sort({ createdAt: 1 }).lean().cursor()) {
-      res.write((first ? '' : ',') + JSON.stringify(d));
-      first = false;
+  const counts = {};
+  res.write(`{"format":"washbae-backup-2","exportedAt":${EJSON.stringify(new Date())},"settings":${EJSON.stringify(await Settings.findById('shop').lean())}`);
+  for (const [name, M] of BACKUP_SETS) {
+    res.write(`,"${name}":[`);
+    let n = 0;
+    const q = name === 'users' ? M.find().select('-pinKey') : M.find();
+    for await (const d of q.sort({ _id: 1 }).lean().cursor()) {
+      res.write((n ? ',' : '') + EJSON.stringify(d));
+      n += 1;
     }
-    res.write(name === 'orders' ? ']' : '],');
+    res.write(']');
+    counts[name] = n;
   }
-  res.end('}');
+  res.end(`,"counts":${JSON.stringify(counts)}}`);
+  if (req.byKey) await Settings.updateOne({ _id: 'shop' }, { $set: { lastBackupAt: new Date() } }).catch(() => {});
+}));
+// Make a new backup key (shown once). Any older key stops working.
+app.post('/api/backup-key', needLogin, needOwner, wrap(async (req, res) => {
+  const key = randomBytes(24).toString('base64url');
+  await Settings.updateOne({ _id: 'shop' }, { $set: { backupKeyHash: createHash('sha256').update(key).digest('hex') } });
+  res.json({ key });
 }));
 app.get('/api/export/:type', needLogin, needOwner, wrap(async (req, res) => {
   const from = istDateRange(String(req.query.from || istYmd())).start;
@@ -1037,6 +1095,46 @@ app.post('/api/razorpay/webhook', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// ---------- system health (owner) and problems reported by the app ----------
+app.post('/api/client-error', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false }), (req, res) => {
+  const b = req.body || {};
+  if (req.user) ErrorLog.create({ source: 'app', message: String(b.message || '').slice(0, 300), where: String(b.where || '').slice(0, 120), user: req.user.name }).catch(() => {});
+  res.json({ ok: true });
+});
+app.get('/api/system', needLogin, needOwner, wrap(async (req, res) => {
+  const s = await Settings.findById('shop').select('+backupKeyHash lastBackupAt').lean();
+  const [errors, dbStats] = await Promise.all([
+    ErrorLog.find({ at: { $gte: new Date(Date.now() - 7 * 86400000) } }).sort({ at: -1 }).limit(50).lean(),
+    mongoose.connection.db.stats().catch(() => null),
+  ]);
+  res.json({
+    version: String(process.env.RENDER_GIT_COMMIT || 'dev').slice(0, 7), uptimeMin: Math.round(process.uptime() / 60),
+    backupKey: Boolean(s?.backupKeyHash), lastBackupAt: s?.lastBackupAt || null,
+    dbMB: dbStats ? Math.round(((dbStats.dataSize || 0) + (dbStats.indexSize || 0)) / 1048576 * 10) / 10 : null, dbLimitMB: 512,
+    errors,
+  });
+}));
+// Move-in: bring existing customers over from a CSV (name, phone, address). Existing customers are left as they are.
+app.post('/api/customers/import', needLogin, needOwner, wrap(async (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (!rows.length) throw new InputError('No rows to import');
+  if (rows.length > 5000) throw new InputError('Import up to 5000 customers at a time');
+  const ops = [];
+  const bad = [];
+  const seen = new Set();
+  rows.forEach((r, i) => {
+    let phone;
+    try { phone = normalizePhone(r.phone); } catch { bad.push(i + 1); return; }
+    if (seen.has(phone)) return;
+    seen.add(phone);
+    const name = String(r.name || '').trim().slice(0, 60);
+    const address = String(r.address || '').trim().slice(0, 200);
+    ops.push({ updateOne: { filter: { phone }, update: { $setOnInsert: { phone, name, addresses: address ? [address] : [] } }, upsert: true } });
+  });
+  const result = ops.length ? await Customer.bulkWrite(ops, { ordered: false }) : { upsertedCount: 0 };
+  res.json({ added: result.upsertedCount || 0, existing: ops.length - (result.upsertedCount || 0), skipped: bad.length, badRows: bad.slice(0, 20) });
+}));
+
 mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, resetShop: () => { shopCache = null; } });
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -1244,6 +1342,7 @@ app.use((err, req, res, next) => {
   if (err?.name === 'ValidationError') return res.status(400).json({ error: 'Some details are missing or wrong' });
   if (err?.code === 11000) return res.status(409).json({ error: 'That already exists' });
   console.error(err);
+  ErrorLog.create({ source: 'server', message: String(err?.message || err).slice(0, 300), where: `${req.method} ${req.path}`.slice(0, 120), user: req.user?.name }).catch(() => {});
   res.status(500).json({ error: 'Something went wrong. Try again.' });
 });
 
@@ -1251,7 +1350,7 @@ mongoose.set('strictQuery', true);
 mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 15000, dbName: process.env.DB_NAME || undefined })
   .then(async () => {
     await Promise.all([Order.init(), Price.init(), User.init(), Job.init()]);
-    await Promise.all(['Expense', 'CashEntry', 'CashClose'].map((m) => mongoose.model(m).init()));
+    await Promise.all(['Expense', 'CashEntry', 'CashClose', 'ErrorLog'].map((m) => mongoose.model(m).init()));
     await shop();
     await ensureBuiltIns();
     await loadKeys();

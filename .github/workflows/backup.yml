@@ -1,0 +1,58 @@
+# Nightly off-site backup of all Washbae data, encrypted, kept for 90 days on GitHub (Actions > Nightly backup > artifacts).
+# One-time setup: in Washbae, Settings > System health > "Create backup key", then add it here as a
+# repository secret named BACKUP_KEY. The same key decrypts the files (see scripts/restore.mjs).
+# If a night fails, GitHub emails you.
+name: Nightly backup
+
+on:
+  schedule:
+    - cron: '30 21 * * *' # 03:00 in India
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
+      APP_URL: ${{ vars.APP_URL || 'https://washbae.onrender.com' }}
+    steps:
+      - name: Check the backup key is set
+        run: |
+          if [ -z "$BACKUP_KEY" ]; then
+            echo "::error::Add the BACKUP_KEY secret (Washbae > Settings > System health > Create backup key)."
+            exit 1
+          fi
+
+      - name: Download the backup
+        run: |
+          curl -sS --fail --max-time 300 --retry 4 --retry-delay 30 --retry-all-errors \
+            -H "Authorization: Bearer $BACKUP_KEY" "$APP_URL/api/export/backup.json" -o backup.json
+          ls -la backup.json
+
+      - name: Check it is complete
+        run: |
+          node -e '
+            const d = JSON.parse(require("fs").readFileSync("backup.json", "utf8"));
+            if (d.format !== "washbae-backup-2") throw new Error("Not a Washbae backup");
+            for (const [k, n] of Object.entries(d.counts)) if (d[k].length !== n) throw new Error(`${k} incomplete`);
+            console.log(Object.entries(d.counts).map(([k, n]) => `${k}: ${n}`).join(", "));
+          '
+
+      - name: Compress and encrypt
+        run: |
+          NAME="washbae-backup-$(TZ=Asia/Kolkata date +%F)"
+          gzip -9 -c backup.json > "$NAME.json.gz"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:BACKUP_KEY -in "$NAME.json.gz" -out "$NAME.json.gz.enc"
+          rm backup.json "$NAME.json.gz"
+          mkdir out && mv "$NAME.json.gz.enc" out/
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: out/
+          retention-days: 90

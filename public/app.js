@@ -25,13 +25,27 @@ const state = {
   list: { view: 'active', q: '' }, banner: null, busy: false,
 };
 const isOwner = () => state.user?.role === 'owner';
+// Small device storage helper: never throws (private mode, full storage).
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+};
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
 
 async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch(path, {
-    method, credentials: 'same-origin',
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method, credentials: 'same-origin',
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    const err = new Error('No internet connection. Check the Wi-Fi or mobile data.');
+    err.offline = true;
+    throw err;
+  }
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== '/api/login') {
     state.user = null;
@@ -118,7 +132,7 @@ function shell() {
     ? ['#Operations', ['dashboard', 'Today', 'both'], ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'x'],
       '#Customers & money', ['customers', 'Customers', 'x'], ['dues', 'Dues', 'x'], '#Insights', ['analytics', 'Analytics', 'x'], ['reports', 'Reports', 'x'],
       '#Accounts', ['expenses', 'Expenses', 'x'], ['cashbook', 'Cash & bank', 'x'], ['suppliers', 'Suppliers', 'x'], ['stock', 'Stock', 'x'], ['books', 'Books & GST', 'x'],
-      '#Admin', ['prices', 'Prices', 'x'], ['staff', 'Staff', 'x'], ['settings', 'Settings', 'x'], ['setup', 'Connect apps', 'x'], ['more', 'More', 'm']]
+      '#Admin', ['prices', 'Prices', 'x'], ['staff', 'Staff', 'x'], ['settings', 'Settings', 'x'], ['setup', 'Connect apps', 'x'], ['system', 'System health', 'x'], ['more', 'More', 'm']]
     : ['#Operations', ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'both'], ['dues', 'Dues', 'x'],
       '#Shop', ['expenses', 'Expenses', 'x'], ['stock', 'Stock', 'x'], ['more', 'More', 'm']];
   const phoneKeys = menu.filter((m) => Array.isArray(m) && m[2] !== 'x').map((m) => m[0]);
@@ -131,12 +145,14 @@ function shell() {
   }).join('');
 }
 $('#logout').onclick = () => act(async () => {
+  if (queue().length && !confirm(`${queue().length} bill(s) on this phone have not synced yet. They stay here and sync after the next login. Log out?`)) return;
   await api('/api/logout', { method: 'POST' });
+  store.del('wb-session');
   state.user = null;
   location.hash = '#/login';
 });
 
-const OWNER_ONLY = ['dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'cashbook', 'suppliers', 'books'];
+const OWNER_ONLY = ['system', 'dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'cashbook', 'suppliers', 'books'];
 async function route() {
   const [, page, arg] = location.hash.split('/');
   if (!state.user && page !== 'login') return (location.hash = '#/login');
@@ -144,7 +160,7 @@ async function route() {
   if (!isOwner() && OWNER_ONLY.includes(page)) return (location.hash = '#/new');
   shell();
   window.scrollTo(0, 0);
-  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg) };
+  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system };
   try { await (pages[page] || newBill)(); } catch (e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
@@ -175,7 +191,7 @@ function login() {
 
 // ---------- new bill ----------
 async function newBill(arg) {
-  if (!state.prices) state.prices = await api('/api/prices');
+  if (!state.prices) state.prices = await loadPrices();
   const groups = [...new Set(state.prices.map((p) => p.group))];
   if (!groups.includes(state.group)) state.group = groups[0];
   const job = arg === 'job' ? state.fromJob : null;
@@ -285,20 +301,33 @@ async function saveBill() {
   const d = state.draft;
   if (d.phone.replace(/\D/g, '').length < 10) throw new Error('Enter a 10-digit mobile number');
   if (!d.name.trim()) throw new Error('Enter the customer name');
-  const o = await api('/api/orders', {
-    method: 'POST',
-    body: {
-      customerName: d.name, customerPhone: d.phone, customerGstin: d.gstin || '', address: d.address, discount: d.discount, notes: d.notes, verified: d.verified,
-      items: [...state.cart].map(([code, qty]) => ({ code, qty })),
-      payment: d.adv.trim() ? { amount: d.adv.trim(), mode: d.mode } : undefined,
-      jobId: state.fromJob?._id,
-    },
-  });
-  state.cart.clear();
-  state.draft = blankDraft();
-  state.fromJob = null;
-  lookupFor = '';
+  if (!d.clientId) d.clientId = newId();
+  if (!d.savedAt) d.savedAt = new Date().toISOString();
+  const body = {
+    clientId: d.clientId, offlineAt: d.savedAt,
+    customerName: d.name, customerPhone: d.phone, customerGstin: d.gstin || '', address: d.address, discount: d.discount, notes: d.notes, verified: d.verified,
+    items: [...state.cart].map(([code, qty]) => ({ code, qty })),
+    payment: d.adv.trim() ? { amount: d.adv.trim(), mode: d.mode } : undefined,
+    jobId: state.fromJob?._id,
+  };
+  const clear = () => { state.cart.clear(); state.draft = blankDraft(); state.fromJob = null; lookupFor = ''; };
+  let o;
+  try {
+    o = await api('/api/orders', { method: 'POST', body });
+  } catch (e) {
+    if (!e.offline) throw e;
+    // No internet: keep the bill on this phone; it syncs by itself and keeps the time it was made.
+    const preview = billPreview(body);
+    queueAdd({ clientId: body.clientId, offlineAt: body.offlineAt, body, preview, by: state.user.name });
+    clear();
+    toast('No internet: bill saved on this phone. It will sync by itself.');
+    if (printPrefs().auto) printReceipt(receiptFromQueued(queue().find((x) => x.clientId === body.clientId)));
+    location.hash = `#/queued/${body.clientId}`;
+    return;
+  }
+  clear();
   state.banner = { id: o._id, type: 'saved' };
+  if (printPrefs().auto) state.printNext = o._id;
   location.hash = `#/order/${o._id}`;
 }
 
@@ -351,6 +380,10 @@ async function order(oid) {
   const [o] = await Promise.all([api(`/api/orders/${encodeURIComponent(oid)}`), isOwner() && !state.team ? api('/api/team').then((t) => (state.team = t)) : null]);
   const b = state.banner?.id === o._id ? state.banner.type : null;
   state.banner = null;
+  setTimeout(() => {
+    if ($('#prt')) $('#prt').onclick = () => printReceipt(receiptFromOrder(o));
+    if (state.printNext === o._id) { state.printNext = null; printReceipt(receiptFromOrder(o)); }
+  }, 0);
   const late = o.status === 'received' && new Date(o.dueDate).getTime() < todayStart();
   const open = ['received', 'ready'].includes(o.status);
   const delivery = (o.jobs || []).find((j) => j.type === 'delivery' && ['open', 'assigned'].includes(j.status));
@@ -379,7 +412,7 @@ async function order(oid) {
       ${o.status === 'cancelled' ? `<p class="mono" style="color:var(--warn);font-size:13px">Cancelled: ${esc(o.cancelReason || '')}</p>` : ''}
       <div class="actions">
         ${o.waFeedback && !o.feedback?.rating ? waBtn(o.waFeedback, 'Ask for a rating on WhatsApp') : b === 'saved' ? '' : waBtn(o.waBill, 'Send bill on WhatsApp')}
-        <div class="row"><a class="btn" href="${esc(o.pdfUrl)}" target="_blank" rel="noopener">PDF bill</a><a class="btn" href="${esc(o.tagUrl)}">QR tag</a></div>
+        <div class="row"><button class="btn" id="prt">Print receipt</button><a class="btn" href="${esc(o.pdfUrl)}" target="_blank" rel="noopener">PDF bill</a><a class="btn" href="${esc(o.tagUrl)}">QR tag</a></div>
         <div class="row"><button class="btn" id="copy">Copy link</button><a class="btn" href="${esc(o.billUrl)}" target="_blank" rel="noopener">Tracking page</a></div>
       </div>
     </div>
@@ -794,6 +827,7 @@ async function customers() {
     <div class="list">${rows.map((c) => `
       <a class="o" href="#/customer/${esc(c._id)}"><div class="l1"><span><b>${esc(c.name)}</b> · <span class="mono">${esc(c._id)}</span></span><span class="mono">${rupees(c.billedPaise)}</span></div>
         <div class="l2"><span>${c.orders} order${c.orders === 1 ? '' : 's'} · last ${fmtDate(c.lastAt)}${c.portal ? ' · uses app' : ''}</span>${c.duePaise > 0 ? `<span class="bal">${rupees(c.duePaise)} due</span>` : ''}</div></a>`).join('') || '<p class="empty">No customers yet.</p>'}</div>
+    ${importCustomersCard()}
     <h2>Send an offer on WhatsApp</h2>
     <div class="card">
       <div class="field"><label for="offer">Message</label><input id="offer" type="text" maxlength="400" value="${esc(state.offer || `Hi! ${state.shop.shopName || 'Washbae'} offer: 10% off dry cleaning this week. Book a free pickup: ${location.origin}/my`)}"></div>
@@ -802,6 +836,7 @@ async function customers() {
       <p class="mono muted" style="font-size:11px;margin:8px 0 0">Only customers who haven't turned off offers. Tap each one to send from WhatsApp.</p>
     </div>`;
   let t;
+  wireImportCustomers();
   $('#cq').oninput = (e) => { clearTimeout(t); t = setTimeout(() => { state.custQ = e.target.value.trim(); customers().then(() => { const i = $('#cq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }); }, 350); };
   $('#prep').onclick = () => {
     state.offer = $('#offer').value.trim();
@@ -1111,17 +1146,20 @@ function more() {
       ['expenses', 'Expenses & purchases', 'Bills, suppliers, salaries, petty cash'], ['cashbook', 'Cash & bank', 'Balances, daily cash count, deposits'],
       ['suppliers', 'Suppliers', 'Who you buy from and what you owe'], ['stock', 'Stock', 'Detergent, covers, hangers and other supplies'],
       ['books', 'Books, GST & Tally', 'Profit & loss, GST returns, Tally export'],
-      ['staff', 'Staff', 'Add staff, PINs, discount permission'], ['settings', 'Shop settings', 'GST, UPI, bill details, booking link']]
+      ['staff', 'Staff', 'Add staff, PINs, discount permission'], ['settings', 'Shop settings', 'GST, UPI, bill details, booking link'], ['system', 'System health', 'Backups, storage, problems']]
     : [['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'], ['facility', 'Facility board', 'Orders by station'],
       ['expenses', 'Expenses', 'Record petty cash spent for the shop'], ['stock', 'Stock', 'Record supplies used']];
   view.innerHTML = `
     <h1>more <b class="p">tools</b></h1>
     <p class="kicker">Logged in as ${esc(state.user.name)}</p>
     ${installCard()}
+    ${queue().length ? `<a class="btn black block" href="#/queued" style="margin-bottom:12px">${queue().length} bill${queue().length === 1 ? '' : 's'} waiting to sync</a>` : ''}
     <div class="list">${items.map(([k, t, d]) => `<a class="o" href="#/${k}"><div class="l1"><b>${t}</b><span>→</span></div><div class="l2"><span>${d}</span></div></a>`).join('')}
       <a class="o" href="/my" target="_blank" rel="noopener"><div class="l1"><b>Customer account page</b><span>↗</span></div><div class="l2"><span>Customers track orders, pay, rate and book</span></div></a>
       <a class="o" href="/book" target="_blank" rel="noopener"><div class="l1"><b>Customer booking page</b><span>↗</span></div><div class="l2"><span>What customers see when they book a pickup</span></div></a>
     </div>`;
+  view.insertAdjacentHTML('beforeend', printerCard());
+  wirePrinterCard();
   $('#installBtn') && ($('#installBtn').onclick = async () => { installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; more(); });
 }
 
@@ -1530,14 +1568,314 @@ async function booksSetup() {
   };
 }
 
+// ---------- offline billing: bills are kept on this device when the internet drops, and sync by themselves ----------
+const Q_KEY = 'wb-offline-bills';
+const queue = () => store.get(Q_KEY, []);
+const setQueue = (q) => { store.set(Q_KEY, q); queueBadge(); };
+function queueAdd(item) {
+  const q = queue().filter((x) => x.clientId !== item.clientId);
+  const n = store.get('wb-offline-seq', 0) + 1;
+  store.set('wb-offline-seq', n);
+  q.push({ ...item, tempNo: `OFF-${String(n).padStart(3, '0')}` });
+  if (!store.set(Q_KEY, q)) throw new Error('This phone could not save the bill. Free some space and try again.');
+  queueBadge();
+}
+function billPreview(body) {
+  const byId = new Map(state.prices.map((p) => [String(p._id), p]));
+  const items = body.items.map(({ code, qty }) => { const p = byId.get(String(code)); return { name: `${p?.name || 'Item'} – ${p?.group || ''}`, qty, unitPaise: p?.pricePaise || 0, linePaise: (p?.pricePaise || 0) * qty }; });
+  const gross = items.reduce((n, i) => n + i.linePaise, 0);
+  const discount = Math.min(gross, Math.round(Number(String(body.discount || '0').replace(/[,₹\s]/g, '')) * 100) || 0);
+  const t = totals(gross, discount);
+  const paid = body.payment ? Math.round(Number(String(body.payment.amount).replace(/[,₹\s]/g, '')) * 100) || 0 : 0;
+  return { name: body.customerName, phone: body.customerPhone, items, gross, discount, total: t.total, gst: t.gst, paid, mode: body.payment?.mode };
+}
+let syncing = false;
+async function syncQueue({ quiet = false } = {}) {
+  if (syncing || !state.user) return;
+  const q = queue();
+  if (!q.length) return queueBadge();
+  syncing = true;
+  let synced = 0;
+  try {
+    for (const item of q) {
+      try {
+        await api('/api/orders', { method: 'POST', body: item.body });
+        setQueue(queue().filter((x) => x.clientId !== item.clientId));
+        synced += 1;
+      } catch (e) {
+        if (e.offline) break;
+        setQueue(queue().map((x) => (x.clientId === item.clientId ? { ...x, error: e.message } : x)));
+      }
+    }
+  } finally { syncing = false; }
+  if (synced && !quiet) toast(`${synced} offline bill${synced === 1 ? '' : 's'} synced`);
+  if (synced && location.hash.startsWith('#/queued')) queued();
+  queueBadge();
+}
+function queueBadge() {
+  let el = $('#qbadge');
+  if (!el) { el = Object.assign(document.createElement('a'), { id: 'qbadge', href: '#/queued' }); document.body.append(el); }
+  const n = queue().length;
+  const offline = navigator.onLine === false;
+  el.className = n || offline ? 'qbadge on' : 'qbadge';
+  el.textContent = n ? `${n} bill${n === 1 ? '' : 's'} waiting to sync${offline ? ' · offline' : ''}` : offline ? 'Offline · bills will be saved on this phone' : '';
+}
+window.addEventListener('online', () => { queueBadge(); syncQueue(); });
+window.addEventListener('offline', queueBadge);
+setInterval(() => { if (queue().length && navigator.onLine !== false) syncQueue({ quiet: false }); }, 30000);
+
+async function queued(arg) {
+  const q = queue();
+  view.innerHTML = `
+    <h1>Bills <b class="p">waiting to sync</b></h1>
+    <p class="kicker">${q.length ? 'Saved on this phone while the internet was down. They get real bill numbers when they sync.' : 'Nothing waiting. All bills are on the server.'}</p>
+    ${q.length ? '<button class="btn black block" id="syncNow">Sync now</button>' : '<a class="btn block" href="#/new">New bill</a>'}
+    <div class="list" style="margin-top:12px">${q.map((x) => `
+      <div class="o${x.clientId === arg ? ' hl' : ''}">
+        <div class="l1"><span><b class="mono">${esc(x.tempNo)}</b> · ${esc(x.preview.name)} · <span class="mono">${esc(x.preview.phone)}</span></span><span class="mono"><b>${rupees(x.preview.total)}</b></span></div>
+        <div class="l2"><span>${x.preview.items.reduce((n, i) => n + i.qty, 0)} pcs · saved ${fmtTime(x.offlineAt)}${x.by ? ` by ${esc(x.by)}` : ''}</span>${x.preview.paid ? `<span>paid ${rupees(x.preview.paid)} ${esc((x.preview.mode || '').toUpperCase())}</span>` : ''}</div>
+        ${x.error ? `<div class="l2"><span style="color:var(--warn)">Could not sync: ${esc(x.error)}</span></div>` : ''}
+        <div class="row" style="margin-top:10px"><button class="btn" data-print="${esc(x.clientId)}">Print slip</button>${x.error ? `<button class="btn ghost" data-drop="${esc(x.clientId)}">Remove</button>` : ''}</div>
+      </div>`).join('')}</div>`;
+  $('#syncNow') && ($('#syncNow').onclick = () => act(async () => { await syncQueue(); if (queue().length && navigator.onLine === false) toast('Still offline', true); }));
+  $$('[data-print]').forEach((b) => { b.onclick = () => { const x = queue().find((i) => i.clientId === b.dataset.print); if (x) printReceipt(receiptFromQueued(x)); }; });
+  $$('[data-drop]').forEach((b) => { b.onclick = () => {
+    if (!confirm('Remove this bill from the phone? It was never saved on the server. Write it again from New bill if needed.')) return;
+    setQueue(queue().filter((i) => i.clientId !== b.dataset.drop));
+    queued();
+  }; });
+}
+
+// ---------- receipts for thermal printers (58 / 80 mm) ----------
+const printPrefs = () => ({ width: 58, method: 'system', auto: false, qr: true, ...store.get('wb-printer', {}) });
+function receiptFromOrder(o) {
+  const s = state.shop;
+  return {
+    shop: s.shopName || 'Washbae', head: [s.address, s.phone && `Ph: ${s.phone}`, o.gstin && `GSTIN: ${o.gstin}`].filter(Boolean),
+    title: o.gstPaise > 0 ? 'TAX INVOICE' : 'BILL', no: o.orderNo, date: o.createdAt,
+    customer: o.customerName, phone: o.customerPhone, custGstin: o.customerGstin,
+    items: o.items.map((i) => ({ name: i.name, qty: i.qty, unitPaise: i.unitPaise, linePaise: i.linePaise })),
+    grossPaise: o.grossPaise ?? o.totalPaise, discountPaise: o.discountPaise || 0, gstRate: o.gstRate || 0, taxablePaise: o.taxablePaise, cgstPaise: o.cgstPaise || 0, sgstPaise: o.sgstPaise || 0,
+    totalPaise: o.totalPaise, paidPaise: o.paidPaise || 0, balancePaise: o.balancePaise, due: o.dueDate, link: o.billUrl, foot: s.billFooter || '',
+  };
+}
+function receiptFromQueued(x) {
+  const s = state.shop;
+  const p = x.preview;
+  return {
+    shop: s.shopName || 'Washbae', head: [s.address, s.phone && `Ph: ${s.phone}`].filter(Boolean), title: 'PROVISIONAL SLIP', no: x.tempNo, date: x.offlineAt,
+    customer: p.name, phone: p.phone, items: p.items, grossPaise: p.gross, discountPaise: p.discount, gstRate: p.gst ? s.gstRate : 0, gstPaiseTotal: p.gst,
+    totalPaise: p.total, paidPaise: p.paid, balancePaise: p.total - p.paid, foot: 'Saved offline. Your final bill number comes on WhatsApp/SMS once we are back online.', provisional: true,
+  };
+}
+const asc = (v) => String(v ?? '').replace(/₹/g, 'Rs.').replace(/[–—]/g, '-').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^\x20-\x7E]/g, '');
+const rs = (p) => `Rs.${(p / 100).toFixed(2).replace(/\.00$/, '')}`;
+const dt = (d) => new Date(d).toLocaleString('en-IN', { ...IST, day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+function receiptLines(r, cols) {
+  const L = [];
+  const lr = (l, rgt, o = {}) => { l = asc(l); rgt = asc(rgt); const room = cols - rgt.length - 1; L.push({ t: (l.length > room ? l.slice(0, room) : l).padEnd(room) + ' ' + rgt, ...o }); };
+  const center = (t, o = {}) => L.push({ t: asc(t).slice(0, o.big ? Math.floor(cols / 2) : cols), center: true, ...o });
+  const rule = () => L.push({ t: '-'.repeat(cols) });
+  center(r.shop, { big: true, bold: true });
+  const wrapWords = (t) => { const out = []; let line = ''; for (const w of asc(t).split(/\s+/)) { if (!w) continue; if ((line ? line.length + 1 : 0) + w.length > cols) { if (line) out.push(line); line = w.slice(0, cols); } else line = line ? `${line} ${w}` : w; } if (line) out.push(line); return out; };
+  r.head.forEach((h) => wrapWords(h).forEach((x) => center(x)));
+  rule();
+  center(r.title, { bold: true });
+  lr(`No: ${r.no}`, '', { bold: true });
+  L.push({ t: asc(dt(r.date)) });
+  L.push({ t: asc(`${r.customer}  ${r.phone || ''}`).slice(0, cols) });
+  if (r.custGstin) L.push({ t: asc(`GSTIN: ${r.custGstin}`) });
+  rule();
+  r.items.forEach((i) => { L.push({ t: asc(i.name).slice(0, cols) }); lr(`  ${i.qty} x ${rs(i.unitPaise)}`, rs(i.linePaise)); });
+  rule();
+  if (r.discountPaise) { lr('Subtotal', rs(r.grossPaise)); lr('Discount', `-${rs(r.discountPaise)}`); }
+  if (r.gstRate && r.taxablePaise != null) { lr('Taxable value', rs(r.taxablePaise)); lr(`CGST ${r.gstRate / 2}%`, rs(r.cgstPaise)); lr(`SGST ${r.gstRate / 2}%`, rs(r.sgstPaise)); }
+  else if (r.gstPaiseTotal) lr(`incl. GST ${r.gstRate}%`, rs(r.gstPaiseTotal));
+  lr('TOTAL', rs(r.totalPaise), { bold: true });
+  if (r.paidPaise) lr('Paid', rs(r.paidPaise));
+  lr('Balance', rs(r.balancePaise), { bold: true });
+  if (r.due) L.push({ t: asc(`Ready by: ${fmtDate(r.due)}`) });
+  rule();
+  if (r.foot) wrapWords(r.foot).forEach((x) => center(x));
+  return L;
+}
+function escpos(r, prefs) {
+  const cols = prefs.width === 80 ? 48 : 32;
+  const out = [0x1b, 0x40, 0x1b, 0x74, 0x00];
+  const bytes = (s) => { for (const ch of asc(s)) out.push(ch.charCodeAt(0)); };
+  for (const l of receiptLines(r, cols)) {
+    out.push(0x1b, 0x61, l.center ? 1 : 0, 0x1b, 0x45, l.bold ? 1 : 0, 0x1d, 0x21, l.big ? 0x11 : 0x00);
+    bytes(l.t);
+    out.push(0x0a);
+  }
+  out.push(0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00);
+  if (prefs.qr && r.link) {
+    const data = [...asc(r.link)].map((c) => c.charCodeAt(0));
+    const len = data.length + 3;
+    out.push(0x1b, 0x61, 1);
+    out.push(0x1d, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00); // QR model 2
+    out.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, prefs.width === 80 ? 6 : 5); // module size
+    out.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31); // error correction M
+    out.push(0x1d, 0x28, 0x6b, len & 0xff, len >> 8, 0x31, 0x50, 0x30, ...data);
+    out.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30);
+    out.push(0x0a);
+    bytes('Scan to track your order');
+    out.push(0x0a);
+  }
+  out.push(0x1b, 0x64, 0x04, 0x1d, 0x56, 0x42, 0x00); // feed and cut (printers without a cutter ignore it)
+  let bin = '';
+  for (let i = 0; i < out.length; i += 1) bin += String.fromCharCode(out[i]);
+  return btoa(bin);
+}
+function printReceipt(r) {
+  const prefs = printPrefs();
+  if (prefs.method === 'rawbt') {
+    location.href = `intent:base64,${escpos(r, prefs)}#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;`;
+    return;
+  }
+  // Any printer the phone or computer knows (Android print service, RawBT as a print service, USB thermal printer driver).
+  const cols = prefs.width === 80 ? 48 : 32;
+  let area = $('#printArea');
+  if (!area) { area = Object.assign(document.createElement('div'), { id: 'printArea' }); document.body.append(area); }
+  area.innerHTML = `<style>@page { size: ${prefs.width}mm auto; margin: 2mm; }</style><div class="rcpt w${prefs.width}">${receiptLines(r, cols).map((l) => `<div class="${l.center ? 'c' : ''} ${l.bold ? 'b' : ''} ${l.big ? 'big' : ''}">${esc(l.t)}</div>`).join('')}${r.link ? `<div class="c small">${esc(r.link)}</div>` : ''}</div>`;
+  setTimeout(() => window.print(), 50);
+}
+function printerCard() {
+  const p = printPrefs();
+  return `<h2>Printer on this device</h2>
+    <div class="card">
+      <div class="row"><div><label>Paper width</label>${seg('pw', [['58', '58 mm'], ['80', '80 mm']], String(p.width))}</div><div><label>Print with</label>${seg('pm', [['system', 'Phone / PC printing'], ['rawbt', 'RawBT app']], p.method)}</div></div>
+      <label class="mini" style="margin-top:12px"><input type="checkbox" id="pauto" ${p.auto ? 'checked' : ''}> Print a receipt as soon as a bill is saved</label>
+      <label class="mini" style="margin-top:6px"><input type="checkbox" id="pqr" ${p.qr ? 'checked' : ''}> Print a QR code to track the order (RawBT)</label>
+      <button class="btn block" id="ptest" style="margin-top:12px">Print a test receipt</button>
+      <p class="mono muted" style="font-size:12px;margin:8px 0 0">Bluetooth thermal printer on Android: install the free RawBT app, pair the printer in it once, then choose "RawBT app" here for one-tap printing. "Phone / PC printing" works with any printer set up on the device.</p>
+    </div>`;
+}
+function wirePrinterCard() {
+  const save = (patch) => store.set('wb-printer', { ...printPrefs(), ...patch });
+  bindPick('pw', (v) => save({ width: Number(v) }));
+  bindPick('pm', (v) => save({ method: v }));
+  $('#pauto').onchange = (e) => save({ auto: e.target.checked });
+  $('#pqr').onchange = (e) => save({ qr: e.target.checked });
+  $('#ptest').onclick = () => printReceipt({
+    shop: state.shop.shopName || 'Washbae', head: [state.shop.address, state.shop.phone && `Ph: ${state.shop.phone}`].filter(Boolean), title: 'TEST PRINT', no: 'WB-TEST', date: new Date(),
+    customer: 'Test customer', phone: '98420 00000', items: [{ name: 'Shirt - Wash & Iron', qty: 2, unitPaise: 3000, linePaise: 6000 }], grossPaise: 6000, discountPaise: 0, gstRate: 0,
+    totalPaise: 6000, paidPaise: 0, balancePaise: 6000, link: `${location.origin}/my`, foot: 'If this looks right, the printer is ready.',
+  });
+}
+const bindPick = (id, fn) => $$(`#${id} button`).forEach((b) => { b.onclick = () => { $$(`#${id} button`).forEach((x) => x.classList.toggle('on', x === b)); fn(b.dataset.v); }; });
+
+// ---------- owner: system health ----------
+async function system() {
+  const s = await api('/api/system');
+  const used = s.dbMB == null ? null : Math.min(100, Math.round((s.dbMB / s.dbLimitMB) * 100));
+  const ago = s.lastBackupAt ? Math.round((Date.now() - new Date(s.lastBackupAt)) / 3600000) : null;
+  view.innerHTML = `
+    <h1>System <b class="p">health</b></h1>
+    <p class="kicker">Version ${esc(s.version)} · running for ${s.uptimeMin < 120 ? `${s.uptimeMin} min` : `${Math.round(s.uptimeMin / 60)} h`}</p>
+    <div class="tiles">
+      <div class="tile"><div class="k">Server &amp; database</div><div class="v" style="color:#15803d">Working</div><div class="s">Checked every hour by GitHub</div></div>
+      <div class="tile"><div class="k">Storage used</div><div class="v">${s.dbMB == null ? '—' : `${s.dbMB} MB`}</div><div class="s">${used == null ? '' : `${used}% of the free ${s.dbLimitMB} MB`}</div></div>
+      <div class="tile ${ago == null || ago > 30 ? 'accent' : ''}"><div class="k">Last nightly backup</div><div class="v">${ago == null ? 'Never' : ago < 1 ? 'Just now' : `${ago} h ago`}</div><div class="s">${s.backupKey ? 'Backup key is set' : 'Backup key not created'}</div></div>
+      <div class="tile"><div class="k">Problems this week</div><div class="v">${s.errors.length}</div><div class="s">${queue().length} bill${queue().length === 1 ? '' : 's'} waiting on this device</div></div>
+    </div>
+    <h2>Nightly backup</h2>
+    <div class="card">
+      <p class="mono" style="font-size:13px;margin:0 0 10px">Every night at 3 am a copy of all data is encrypted and stored on GitHub for 90 days. It needs a backup key, saved once in GitHub.</p>
+      <ol style="margin:0 0 12px;padding-left:20px;font-size:14px;line-height:1.7"><li>Tap <b>Create backup key</b> and copy it.</li><li>On GitHub, open the washbae-crm repo › Settings › Secrets and variables › Actions › New repository secret.</li><li>Name it <b>BACKUP_KEY</b>, paste the key and save. Keep a copy somewhere safe: the same key opens the backups.</li></ol>
+      <div id="keyOut"></div>
+      <button class="btn ${s.backupKey ? 'ghost' : 'black'} block" id="mkKey">${s.backupKey ? 'Create a new backup key (the old one stops working)' : 'Create backup key'}</button>
+      <a class="btn ghost block" href="/api/export/backup.json" style="margin-top:8px">Download a backup now</a>
+    </div>
+    <h2>Problems in the last 7 days</h2>
+    <div class="card">${s.errors.map((e) => `<div class="kv"><span>${fmtTime(e.at)} · ${e.source === 'app' ? 'App' : 'Server'}${e.user ? ` · ${esc(e.user)}` : ''}<br><small class="muted">${esc(e.message)}${e.where ? ` · ${esc(e.where)}` : ''}</small></span><span></span></div>`).join('') || '<p class="mono muted" style="margin:0;font-size:13px">No problems. 👍</p>'}</div>`;
+  $('#mkKey').onclick = () => act(async () => {
+    if (s.backupKey && !confirm('Make a new key? The nightly backup stops until you put the new key in GitHub.')) return;
+    const { key } = await api('/api/backup-key', { method: 'POST' });
+    $('#keyOut').innerHTML = `<div class="field"><label>Your backup key (shown only now)</label><input id="bkey" type="text" readonly value="${esc(key)}"></div><button class="btn block" id="cpKey" style="margin-bottom:10px">Copy key</button>`;
+    $('#cpKey').onclick = () => navigator.clipboard.writeText(key).then(() => toast('Copied'), () => { $('#bkey').select(); });
+    $('#mkKey').classList.add('hidden');
+  });
+}
+
+// ---------- owner: bring existing customers over from a spreadsheet ----------
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i += 1; } else if (c === '"') q = false; else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',' || c === '\t') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i += 1; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((x) => x.trim()));
+}
+function importCustomersCard() {
+  return `<h2>Bring in existing customers</h2>
+    <div class="card"><p class="mono muted" style="font-size:13px;margin:0 0 10px">Upload a CSV from Excel or Tally with columns <b>Name</b>, <b>Phone</b> and (optional) <b>Address</b>. Staff then see the name as soon as they type the number. Customers already in Washbae are not changed.</p>
+      <input type="file" id="cimp" accept=".csv,text/csv,text/plain"><p class="mono" id="cimpOut" style="font-size:13px;margin:10px 0 0"></p></div>`;
+}
+function wireImportCustomers() {
+  $('#cimp').onchange = (e) => act(async () => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const rows = parseCsv((await f.text()).replace(/^\ufeff/, ''));
+    if (!rows.length) throw new Error('The file is empty');
+    const head = rows[0].map((h) => h.trim().toLowerCase());
+    const col = (names, fallback) => { const i = head.findIndex((h) => names.some((n) => h.includes(n))); return i >= 0 ? i : fallback; };
+    const hasHead = head.some((h) => /name|phone|mobile|address/.test(h));
+    const [ni, pi, ai] = [col(['name'], 0), col(['phone', 'mobile', 'contact'], 1), col(['address', 'area'], 2)];
+    const data = (hasHead ? rows.slice(1) : rows).map((r) => ({ name: r[ni] || '', phone: r[pi] || '', address: r[ai] || '' }));
+    if (!confirm(`Import ${data.length} customers from ${f.name}?`)) return;
+    const r = await api('/api/customers/import', { method: 'POST', body: { rows: data } });
+    $('#cimpOut').textContent = `Added ${r.added} new · ${r.existing} already here · ${r.skipped} skipped (bad phone number)${r.badRows.length ? `, rows ${r.badRows.join(', ')}` : ''}.`;
+    toast(`Added ${r.added} customers`);
+  });
+}
+
+// ---------- report app problems to the owner's System health page ----------
+let reported = 0;
+function reportError(message, where) {
+  if (!state.user || reported >= 5) return;
+  reported += 1;
+  fetch('/api/client-error', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: String(message).slice(0, 300), where: `${location.hash} ${where || ''}`.slice(0, 120) }) }).catch(() => {});
+}
+window.addEventListener('error', (e) => reportError(e.message, `${(e.filename || '').split('/').pop()}:${e.lineno}`));
+window.addEventListener('unhandledrejection', (e) => { if (!e.reason?.offline) reportError(e.reason?.message || e.reason, 'promise'); });
+
 // ---------- start ----------
 async function loadSession() {
-  const s = await api('/api/session');
-  state.user = s.user;
-  state.shop = s.shop || {};
+  try {
+    const s = await api('/api/session');
+    state.user = s.user;
+    state.shop = s.shop || {};
+    store.set('wb-session', { user: s.user, shop: s.shop || {} });
+  } catch (e) {
+    // Offline: keep working with the last session on this device so bills can still be made.
+    const c = e.offline ? store.get('wb-session', null) : null;
+    if (!c?.user) throw e;
+    state.user = c.user;
+    state.shop = c.shop || {};
+  }
   state.prices = null;
+}
+async function loadPrices() {
+  try {
+    const p = await api('/api/prices');
+    store.set('wb-prices', p);
+    return p;
+  } catch (e) {
+    const c = store.get('wb-prices', null);
+    if (e.offline && c) return c;
+    throw e;
+  }
 }
 (async () => {
   try { await loadSession(); } catch { /* stay logged out */ }
   route();
+  queueBadge();
+  syncQueue();
 })();

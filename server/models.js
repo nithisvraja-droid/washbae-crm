@@ -34,6 +34,8 @@ const settingsSchema = new Schema(
     alertPhones: { type: [String], default: [] }, // shop numbers that get a WhatsApp alert for every booking, order and online payment
     secret: { type: String, select: false }, // signs login cookies; made once, kept in the database
     keys: { type: Schema.Types.Mixed, select: false, default: {} },
+    backupKeyHash: { type: String, select: false }, // SHA-256 of the key the nightly backup job uses
+    lastBackupAt: Date,
     // Accounts: where the books start, opening balances, SAC code and the Tally ledger names the CA uses.
     books: {
       startDate: { type: String, default: '' }, // YYYY-MM-DD; movements before this are ignored
@@ -102,6 +104,7 @@ const orderSchema = new Schema(
     sgstPaise: { type: Number, default: 0 },
     gstin: String, // the shop's GSTIN at the time of billing
     customerGstin: String, // business customers: their GSTIN, for B2B invoices in GSTR-1
+    clientId: String, // set by the app for every bill, so a bill saved offline and sent twice is created once
     totalPaise: { type: Number, required: true },
     paidPaise: { type: Number, default: 0 },
     balancePaise: { type: Number, required: true },
@@ -124,6 +127,7 @@ const orderSchema = new Schema(
   { timestamps: true }
 );
 orderSchema.index({ createdAt: -1 });
+orderSchema.index({ clientId: 1 }, { unique: true, sparse: true });
 orderSchema.index({ status: 1, dueDate: 1 });
 orderSchema.index({ customerPhone: 1, createdAt: -1 });
 orderSchema.index({ 'payments.at': 1 });
@@ -250,6 +254,10 @@ const stockMoveSchema = new Schema(
 );
 stockMoveSchema.index({ 'item.id': 1, at: -1 });
 
+// Problems seen by the server or by the app on someone's phone, so the owner can see them. Kept 30 days.
+const errorLogSchema = new Schema({ source: { type: String, enum: ['server', 'app'] }, message: String, where: String, user: String, at: { type: Date, default: Date.now } });
+errorLogSchema.index({ at: 1 }, { expireAfterSeconds: 30 * 86400 });
+
 // Every Tally export, so the owner can see what the CA already has.
 const tallyExportSchema = new Schema({ from: String, to: String, vouchers: Number, by: who, at: { type: Date, default: Date.now } });
 
@@ -271,6 +279,7 @@ export const CashClose = model('CashClose', cashCloseSchema);
 export const StockItem = model('StockItem', stockItemSchema);
 export const StockMove = model('StockMove', stockMoveSchema);
 export const TallyExport = model('TallyExport', tallyExportSchema);
+export const ErrorLog = model('ErrorLog', errorLogSchema);
 
 // Atomic counters: two bills or receipts at the same moment never share a number.
 async function next(name) {

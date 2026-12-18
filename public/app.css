@@ -290,3 +290,21 @@ details summary { color: #334155; }
 .tbl input { padding: 6px 8px; font-size: 13px; }
 details summary { cursor: pointer; font-size: 14px; }
 .list .o .row .btn { margin-top: 0; }
+/* offline queue badge */
+.qbadge { display: none; }
+.qbadge.on { display: block; position: fixed; left: 50%; transform: translateX(-50%); top: 66px; z-index: 15; background: #b45309; color: #fff; font-size: 13px; font-weight: 600; padding: 8px 14px; border-radius: 99px; box-shadow: var(--shadow-lg); text-decoration: none; white-space: nowrap; }
+@media (min-width: 1100px) { .qbadge.on { top: 70px; left: calc(50% + 124px); } }
+.o.hl { border-color: var(--pink); box-shadow: 0 0 0 3px var(--pink-soft); }
+/* thermal receipt printing */
+#printArea { display: none; }
+@media print {
+  body > *:not(#printArea) { display: none !important; }
+  #printArea { display: block !important; }
+  .rcpt { font: 11px/1.35 'Courier New', monospace; color: #000; white-space: pre; }
+  .rcpt.w58 { width: 48mm; font-size: 9.6px; }
+  .rcpt.w80 { width: 72mm; }
+  .rcpt .c { text-align: center; }
+  .rcpt .b { font-weight: 700; }
+  .rcpt .big { font-size: 1.6em; }
+  .rcpt .small { font-size: 0.8em; white-space: normal; word-break: break-all; }
+}
