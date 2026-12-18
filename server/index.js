@@ -176,6 +176,7 @@ const publicShop = (s) => ({
   shopName: s.shopName, address: s.address, phone: s.phone, upiId: s.upiId, gstin: s.gstin,
   gstRate: s.gstRate, gstInclusive: s.gstInclusive, billFooter: s.billFooter, machines: s.machines || [],
   autoWhatsApp: s.autoWhatsApp !== false, integrations: integrations(), alertPhones: s.alertPhones || [],
+  staging: process.env.APP_ENV === 'staging', // the test copy shows a warning bar
 });
 app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const pin = String(req.body?.pin || '').trim();

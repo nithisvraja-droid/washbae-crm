@@ -308,3 +308,7 @@ details summary { cursor: pointer; font-size: 14px; }
   .rcpt .big { font-size: 1.6em; }
   .rcpt .small { font-size: 0.8em; white-space: normal; word-break: break-all; }
 }
+/* test copy (staging) */
+body.staging::before { content: 'TEST COPY · not the real shop · changes here do not affect real bills'; position: fixed; inset: 0 0 auto 0; z-index: 30; background: repeating-linear-gradient(45deg, #fde047, #fde047 12px, #facc15 12px, #facc15 24px); color: #422006; font: 600 12px/22px Inter, sans-serif; text-align: center; }
+body.staging { padding-top: 22px; }
+body.staging .top { top: 22px; }

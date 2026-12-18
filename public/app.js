@@ -1861,6 +1861,7 @@ async function loadSession() {
     state.shop = c.shop || {};
   }
   state.prices = null;
+  document.body.classList.toggle('staging', Boolean(state.shop.staging));
 }
 async function loadPrices() {
   try {
