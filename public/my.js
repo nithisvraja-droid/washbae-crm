@@ -1,3 +1,10 @@
+// Brand mark: the shop's uploaded logo, else the Washbae wordmark, else the shop name as text.
+const brandHtml = (shop, label) => {
+  const name = String(shop?.shopName || 'Washbae');
+  const src = shop?.logoV > 1 ? `/logo?v=${Number(shop.logoV)}` : /^washbae\b/i.test(name) ? '/brand/washbae-wordmark.png' : '';
+  const safe = name.replace(/[&<>"']/g, '');
+  return `${src ? `<img class="wordmark" src="${src}" alt="${safe}">` : safe} <b>${label}</b>`;
+};
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $('#view');
@@ -94,8 +101,7 @@ async function account() {
   try { d = await api('/api/my'); } catch (x) { if (x.status === 401) return login(); throw x; }
   $('#out').classList.remove('hidden');
   const p = d.profile;
-  if (d.shop.shopName) $('#brand').innerHTML = `${d.shop.logoV ? `<img src="/logo?v=${Number(d.shop.logoV)}" alt="">` : ''}${esc(d.shop.shopName)} <b>Account</b>`;
-  $('#brand').classList.toggle('haslogo', Boolean(d.shop.logoV));
+  $('#brand').innerHTML = brandHtml(d.shop, 'Account');
   const active = d.orders.filter((o) => ['received', 'ready'].includes(o.status));
   view.innerHTML = `
     <h1>hi <b class="p">${esc((p.name || 'there').split(' ')[0])}</b></h1>

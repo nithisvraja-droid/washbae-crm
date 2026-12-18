@@ -1,6 +1,6 @@
 /* Customer bill / tracking page: matches the Washbae CRM design system */
 :root {
-  --ink: #0f172a; --paper: #f5f6f8; --pink: #e6197d; --pink-ink: #be185d; --pink-soft: #fdf0f6; --pink-line: #f9cfe2;
+  --ink: #1b1712; --paper: #f7f4ef; --pink: #9a5f08; --pink-ink: #85520a; --pink-soft: #fbf3e4; --pink-line: #ecd6ac; --gold: #d6a840;
   --line: #e5e7eb; --muted: #64748b; --ok: #15803d; --sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; --mono: var(--sans);
   --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
 }
@@ -8,10 +8,12 @@
 body { margin: 0; font-family: var(--sans); color: var(--ink); background: var(--paper); -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
 .bill { max-width: 460px; margin: 0 auto; padding: 24px 18px 40px; }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; margin-bottom: 18px; }
-.brand::before { content: 'W'; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: linear-gradient(135deg, var(--pink), #9d174d); color: #fff; font-weight: 800; font-size: 15px; }
+.brand::before { content: 'W'; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: linear-gradient(135deg, #b07418, #6e470d); color: #fff; font-weight: 800; font-size: 15px; }
+.brand .wordmark { height: 40px; width: auto; display: block; }
+.brand:has(.wordmark)::before { display: none; }
 .brand span { font-weight: 700; text-transform: capitalize; }
 .brand i { font-style: normal; font-weight: 500; color: var(--muted); }
-.head { display: flex; justify-content: space-between; align-items: center; background: linear-gradient(135deg, #111827 0%, #1f2937 60%, #3b0d27 130%); color: #fff; border-radius: 14px; padding: 18px 20px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.15); }
+.head { display: flex; justify-content: space-between; align-items: center; background: linear-gradient(135deg, #17110b 0%, #2a1d10 62%, #5a3c12 140%); color: #fff; border-radius: 14px; padding: 18px 20px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.15); }
 .head .small { color: #cbd5e1; }
 .no { font-weight: 700; font-size: 22px; letter-spacing: -0.01em; }
 .small { font-size: 12px; }
@@ -62,13 +64,14 @@ td small { color: var(--muted); font-size: 12px; }
 .legal h3 { font-size: 15px; color: var(--ink); margin: 18px 0 4px; }
 .legal ul, .legal ol { padding-left: 20px; margin: 6px 0; }
 .legal li { margin: 4px 0; }
-.legal a, .foot a { color: var(--pink-ink, #be185d); }
+.legal a, .foot a { color: var(--pink-ink); }
 .btn.danger { background: #fff; color: #b91c1c; border-color: #fecaca; box-shadow: none; }
-.welcome { margin: 6px 0 18px; padding: 26px 22px 24px; border-radius: 16px; color: #fff; background: linear-gradient(135deg, #0f172a, #3b0a24); box-shadow: var(--shadow); }
+.welcome { margin: 6px 0 18px; padding: 26px 22px 24px; border-radius: 16px; color: #fff; background: linear-gradient(135deg, #17110b 0%, #2a1d10 60%, #5a3c12 140%); box-shadow: var(--shadow); }
 .welcome .small { color: #cbd5e1; font-size: 13px; }
 .welcome h1 { margin: 4px 0 10px; font-size: 30px; letter-spacing: -0.02em; }
 .welcome ul { margin: 14px 0 0; padding: 0; list-style: none; font-size: 14px; color: #e2e8f0; }
 .welcome li { padding: 5px 0 5px 24px; position: relative; }
-.welcome li::before { content: '✓'; position: absolute; left: 0; color: #f472b6; font-weight: 700; }
+.welcome li::before { content: '✓'; position: absolute; left: 0; color: var(--gold); font-weight: 700; }
 .brand.haslogo::before { display: none; }
 .brand img { width: 34px; height: 34px; object-fit: contain; border-radius: 8px; background: #fff; }
+.brand img.wordmark { border: 0; border-radius: 0; background: none; object-fit: contain; width: auto; height: 40px; }

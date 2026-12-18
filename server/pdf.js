@@ -4,8 +4,8 @@ import path from 'node:path';
 import { rupees } from './bill.js';
 
 const FONTS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fonts');
-const PINK = '#ff2db4';
-const INK = '#0b0b0c';
+const PINK = '#9a5f08'; // Washbae golden-brown
+const INK = '#1b1712';
 const MUTED = '#6b6b73';
 const dt = (d, opts) => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', ...opts });
 const day = (d) => dt(d, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -27,14 +27,15 @@ export function writeInvoicePdf(order, shop, out) {
   // Header
   doc.rect(0, 0, doc.page.width, 6).fill(PINK);
   let nameX = L;
+  let logoDone = false;
   if (shop.logo) {
-    try { doc.image(shop.logo, L, 22, { fit: [38, 38] }); nameX = L + 46; } catch { /* unreadable image: skip it */ }
+    try { doc.image(shop.logo, L, 20, { fit: [150, 46], align: 'left', valign: 'top' }); logoDone = true; } catch { /* unreadable image: skip it */ }
   }
-  doc.fillColor(INK).font('bold').fontSize(18).text(shop.shopName, nameX, 24, { width: W * 0.6 - (nameX - L) });
+  if (logoDone) doc.y = 70;
+  else doc.fillColor(INK).font('bold').fontSize(18).text(shop.shopName, nameX, 24, { width: W * 0.6 });
   doc.font('sans').fontSize(8).fillColor(MUTED);
   const contact = [shop.address, shop.phone && `Ph: ${shop.phone}`, order.gstin && `GSTIN: ${order.gstin}`, shop.hours && `Open ${shop.hours}`].filter(Boolean);
-  if (contact.length) doc.text(contact.join('\n'), nameX, doc.y + 2, { width: W * 0.6 - (nameX - L) });
-  if (shop.logo) doc.y = Math.max(doc.y, 64);
+  if (contact.length) doc.text(contact.join('\n'), nameX, doc.y + 2, { width: W * 0.6 });
   const headBottom = doc.y;
 
   doc.font('monob').fontSize(9).fillColor(PINK).text(isTax ? 'TAX INVOICE' : 'BILL', L, 26, { width: W, align: 'right' });
@@ -96,7 +97,7 @@ export function writeInvoicePdf(order, shop, out) {
   y += 6;
   line('TOTAL', rupees(order.totalPaise), { bold: true, size: 12 });
   line('Paid', rupees(order.paidPaise));
-  line('Balance', rupees(order.balancePaise), { bold: true, color: order.balancePaise > 0 ? '#c5007f' : INK });
+  line('Balance', rupees(order.balancePaise), { bold: true, color: order.balancePaise > 0 ? PINK : INK });
 
   // Payments
   if (order.payments?.length) {

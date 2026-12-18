@@ -1,4 +1,12 @@
 const $ = (s) => document.querySelector(s);
+// Brand mark: the shop's uploaded logo, else the Washbae wordmark, else the shop name as text.
+const brandHtml = (shop, label) => {
+  const name = String(shop?.shopName || 'Washbae');
+  const src = shop?.logoV > 1 ? `/logo?v=${Number(shop.logoV)}` : /^washbae\b/i.test(name) ? '/brand/washbae-wordmark.png' : '';
+  const safe = name.replace(/[&<>"']/g, '');
+  return `${src ? `<img class="wordmark" src="${src}" alt="${safe}">` : safe} <b>${label}</b>`;
+};
+
 const day = $('#day');
 for (let i = 0; i < 6; i++) {
   const d = new Date(Date.now() + i * 86400000);
@@ -6,9 +14,7 @@ for (let i = 0; i < 6; i++) {
   day.add(new Option(i < 2 ? `${label} (${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })})` : label, d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })));
 }
 fetch('/api/public/shop').then((r) => r.json()).then((s) => {
-  const name = String(s.shopName || 'Washbae').replace(/[<>&"]/g, '');
-  $('#brand').innerHTML = `${s.logoV ? `<img src="/logo?v=${Number(s.logoV)}" alt="">` : ''}${name} <b>Pickup</b>`;
-  $('#brand').classList.toggle('haslogo', Boolean(s.logoV));
+  $('#brand').innerHTML = brandHtml(s, 'Pickup');
   if (s.hours) $('.kicker').insertAdjacentText('beforeend', ` · Open ${String(s.hours)}`);
 }).catch(() => {});
 

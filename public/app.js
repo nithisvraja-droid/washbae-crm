@@ -25,6 +25,7 @@ const state = {
   list: { view: 'active', q: '' }, banner: null, busy: false,
 };
 const isOwner = () => state.user?.role === 'owner';
+const logoSrc = () => (state.shop.logoV > 1 ? `/logo?v=${state.shop.logoV}` : /^washbae\b/i.test(state.shop.shopName || 'Washbae') ? '/brand/washbae-wordmark.png' : '');
 // Small device storage helper: never throws (private mode, full storage).
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -169,6 +170,7 @@ window.addEventListener('hashchange', route);
 function login() {
   view.innerHTML = `
     <div class="login">
+      ${logoSrc() ? `<img class="loginlogo" src="${logoSrc() === '/brand/washbae-wordmark.png' ? '/brand/washbae-logo.png' : logoSrc()}" alt="${esc(state.shop.shopName || 'Washbae')}">` : ''}
       <h1>Welcome to <b class="p">${esc(state.shop.shopName || 'Washbae')}</b></h1>
       <p class="kicker">Enter your PIN</p>
       <form class="card" id="f">
@@ -2076,6 +2078,8 @@ async function loadSession() {
   }
   state.prices = null;
   document.body.classList.toggle('staging', Boolean(state.shop.staging));
+  const mark = $('#top .brand');
+  if (mark) mark.innerHTML = `${logoSrc() ? `<img class="wordmark" src="${logoSrc()}" alt="${esc(state.shop.shopName || 'Washbae')}">` : esc(state.shop.shopName || 'Washbae')}<b>CRM</b>`;
 }
 async function loadPrices() {
   try {

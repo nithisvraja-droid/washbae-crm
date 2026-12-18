@@ -1,13 +1,15 @@
-/* Washbae CRM · design system v2: clean SaaS workspace, Inter, neutral greys, brand pink as the accent. */
+/* Washbae CRM · design system v3: Washbae brand ("Live Laundry with Care"): espresso, gold and golden-brown on warm neutrals. */
 :root {
-  --ink: #0f172a;          /* slate 900: text, dark surfaces */
-  --ink-2: #1e293b;
-  --paper: #f5f6f8;        /* workspace background */
+  --ink: #1b1712;          /* warm near-black: text */
+  --ink-2: #2a2118;
+  --paper: #f7f4ef;        /* warm off-white workspace */
   --surface: #ffffff;
-  --pink: #e6197d;         /* Washbae brand, deepened for contrast on white */
-  --pink-ink: #be185d;
-  --pink-soft: #fdf0f6;
-  --pink-line: #f9cfe2;
+  --pink: #9a5f08;         /* brand golden-brown: primary actions (5.2:1 with white text) */
+  --pink-ink: #85520a;     /* links and accents on white */
+  --pink-soft: #fbf3e4;    /* cream */
+  --pink-line: #ecd6ac;
+  --gold: #d6a840;         /* logo gold: highlights on dark */
+  --espresso: #17110b;     /* dark surfaces */
   --line: #e5e7eb;
   --line-2: #d1d5db;
   --muted: #64748b;
@@ -37,7 +39,9 @@ a { color: inherit; }
 /* ---------- app frame ---------- */
 .top { position: sticky; top: 0; z-index: 7; display: flex; align-items: center; justify-content: space-between; height: 60px; padding: 0 20px; background: rgba(255, 255, 255, 0.92); backdrop-filter: saturate(180%) blur(10px); border-bottom: 1px solid var(--line); }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; text-decoration: none; }
-.brand::before { content: 'W'; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, var(--pink), #9d174d); color: #fff; font-weight: 800; font-size: 15px; }
+.brand::before { content: 'W'; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #b07418, #6e470d); color: #fff; font-weight: 800; font-size: 15px; }
+.brand .wordmark { height: 34px; width: auto; display: block; }
+.brand:has(.wordmark)::before { display: none; }
 .brand b { font-weight: 500; font-style: normal; color: var(--muted); }
 .who { display: flex; gap: 10px; align-items: center; }
 .chip { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; padding: 4px 12px 4px 4px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface); }
@@ -67,7 +71,7 @@ h2 .muted { text-transform: none; letter-spacing: 0; font-weight: 500; }
 /* ---------- surfaces ---------- */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow); }
 .card + .card { margin-top: 12px; }
-.dark { background: linear-gradient(135deg, #111827 0%, #1f2937 60%, #3b0d27 130%); color: #fff; border-color: transparent; box-shadow: var(--shadow-lg); }
+.dark { background: linear-gradient(135deg, #17110b 0%, #2a1d10 62%, #5a3c12 140%); color: #fff; border-color: transparent; box-shadow: var(--shadow-lg); }
 .dark .btn:not(.primary):not(.wa) { background: rgba(255, 255, 255, 0.08); color: #fff; border-color: rgba(255, 255, 255, 0.18); }
 .dark p, .dark .muted { color: #cbd5e1 !important; }
 
@@ -78,7 +82,7 @@ input[type=text], input[type=tel], input[type=number], input[type=password], inp
   width: 100%; padding: 10px 12px; min-height: 42px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface); outline: none; font-size: 15px; transition: border-color 0.12s, box-shadow 0.12s;
 }
 input::placeholder, textarea::placeholder { color: var(--muted-2); }
-input:focus, select:focus, textarea:focus { border-color: var(--pink); box-shadow: 0 0 0 3px rgba(230, 25, 125, 0.15); }
+input:focus, select:focus, textarea:focus { border-color: var(--pink); box-shadow: 0 0 0 3px rgba(154, 95, 8, 0.15); }
 .row { display: flex; gap: 12px; }
 .row > * { flex: 1; min-width: 0; }
 .row > select { padding: 10px; }
@@ -223,7 +227,7 @@ a.tile:hover { border-color: var(--line-2); }
 .tbl tr:hover td { background: #fafbfc; }
 .tbl .r, .tbl th.r { text-align: right; }
 .hbar { display: grid; grid-template-columns: 96px 1fr 44px; align-items: center; gap: 12px; padding: 6px 0; font-size: 13px; }
-.hbar i { display: block; height: 8px; border-radius: 99px; background: linear-gradient(90deg, var(--pink), #f472b6); min-width: 3px; }
+.hbar i { display: block; height: 8px; border-radius: 99px; background: linear-gradient(90deg, var(--pink), var(--gold)); min-width: 3px; }
 .hbar b { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---------- staff ---------- */
@@ -253,13 +257,13 @@ details summary { color: #334155; }
 /* ---------- desktop: CRM workspace with sidebar ---------- */
 @media (min-width: 1100px) {
   body.shell .top { padding-left: 24px; }
-  body.shell .nav { top: 60px; bottom: 0; right: auto; width: var(--side); flex-direction: column; justify-content: flex-start; gap: 2px; padding: 16px 12px; overflow-y: auto; background: #0b1220; border-top: 0; box-shadow: none; }
+  body.shell .nav { top: 60px; bottom: 0; right: auto; width: var(--side); flex-direction: column; justify-content: flex-start; gap: 2px; padding: 16px 12px; overflow-y: auto; background: var(--espresso); border-top: 0; box-shadow: none; }
   body.shell .nav .sect { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #475569; padding: 18px 12px 6px; }
   body.shell .nav a { flex: none; max-width: none; flex-direction: row; gap: 12px; font-size: 14px; font-weight: 500; color: #cbd5e1; padding: 9px 12px; border-radius: 8px; }
   body.shell .nav a svg { width: 18px; height: 18px; opacity: 0.85; }
   body.shell .nav a:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
-  body.shell .nav a.on { background: rgba(230, 25, 125, 0.16); color: #fff; box-shadow: inset 3px 0 0 var(--pink); }
-  body.shell .nav a.on svg { color: #f472b6; opacity: 1; }
+  body.shell .nav a.on { background: rgba(154, 95, 8, 0.16); color: #fff; box-shadow: inset 3px 0 0 var(--pink); }
+  body.shell .nav a.on svg { color: var(--gold); opacity: 1; }
   body.shell .nav a.x { display: flex; }
   body.shell .nav a.m { display: none; }
   body.shell main { max-width: none; margin: 0 0 0 var(--side); padding: 28px 40px 80px; }
@@ -337,3 +341,9 @@ body.staging .top { top: 22px; }
 .logorow img, .logorow .nologo { width: 64px; height: 64px; border-radius: 12px; border: 1px solid var(--line); object-fit: contain; background: #fff; flex: none; display: grid; place-items: center; font-size: 11px; color: var(--muted); }
 .brand.haslogo::before { display: none; }
 .brand img { width: 30px; height: 30px; object-fit: contain; border-radius: 8px; background: #fff; border: 1px solid var(--line); }
+/* Washbae logo */
+.brand { gap: 8px; }
+.brand b { font-weight: 600; color: var(--muted); font-size: 13px; letter-spacing: 0.02em; text-transform: uppercase; padding-top: 6px; }
+.loginlogo { display: block; width: min(300px, 80%); margin: 0 auto 18px; }
+@media (min-width: 1100px) { .brand .wordmark { height: 38px; } }
+.brand img.wordmark { border: 0; border-radius: 0; background: none; object-fit: contain; width: auto; }

@@ -306,7 +306,7 @@ app.delete('/api/settings/logo', needLogin, needOwner, wrap(async (req, res) => 
 }));
 app.get('/logo', wrap(async (req, res) => {
   const s = await Settings.findById('shop').select('+logo logoType logoAt').lean();
-  if (!s?.logo) return res.status(404).end();
+  if (!s?.logo) return isWashbae(await shop()) ? res.set('Cache-Control', 'public, max-age=86400').sendFile(DEFAULT_LOGO) : res.status(404).end();
   res.set({ 'Content-Type': s.logoType || 'image/png', 'Cache-Control': 'public, max-age=86400' }).send(Buffer.from(s.logo.buffer || s.logo));
 }));
 
@@ -1278,7 +1278,9 @@ app.get('/b/:token/pdf', wrap(async (req, res) => {
   if (!o) return res.status(404).send('Bill not found');
   res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${o.orderNo}.pdf"`, 'Cache-Control': 'no-store' });
   const lg = await Settings.findById('shop').select('+logo logoType').lean();
-  writeInvoicePdf({ ...o, grossPaise: o.grossPaise ?? o.totalPaise }, { ...(await shop()), logo: lg?.logo ? Buffer.from(lg.logo.buffer || lg.logo) : null }, res);
+  const sh = await shop();
+  const logo = lg?.logo ? Buffer.from(lg.logo.buffer || lg.logo) : isWashbae(sh) ? readFileSync(DEFAULT_LOGO) : null;
+  writeInvoicePdf({ ...o, grossPaise: o.grossPaise ?? o.totalPaise }, { ...sh, logo }, res);
 }));
 // ---------- online payments (Razorpay payment links) ----------
 // Records a gateway payment once, however many times Razorpay or the customer's browser reports it.
@@ -1403,8 +1405,8 @@ app.get('/app', wrap(async (req, res) => {
   if (req.customer) return res.redirect('/my');
   const s = await shop();
   res.type('html').send(page(s, 'Welcome', `<div class="welcome"><div class="small">Welcome to</div><h1>${escapeHtml(s.shopName)}</h1>
-    <div class="small">Laundry, dry cleaning and ironing${s.address ? ' · ' + escapeHtml(s.address) : ''}</div>
-    <ul><li>Free pickup from your door</li><li>Track every order live</li><li>Pay by UPI and get receipts on WhatsApp</li></ul></div>
+    <div class="small">${isWashbae(s) ? 'Live Laundry with Care · ' : ''}Laundry &amp; dry clean${s.address ? ' · ' + escapeHtml(s.address) : ''}</div>
+    <ul><li>Doorstep pickup &amp; delivery</li><li>Safe &amp; gentle cleaning that keeps clothes fresh</li><li>Track every order live</li><li>Pay by UPI and get receipts on WhatsApp</li></ul></div>
     <a class="btn" href="/book">Book a free pickup</a>
     <a class="btn ghost" href="/my">Track my orders &amp; pay</a>
     <p class="mono small foot" style="margin-top:28px">Work at ${escapeHtml(s.shopName)}? <a href="/#/login">Staff login</a><br>
@@ -1459,10 +1461,15 @@ app.post('/api/my/delete', needCustomer, wrap(async (req, res) => {
   res.clearCookie('wc', COOKIE).json({ ok: true });
 }));
 
+// The shop's uploaded logo, else the Washbae wordmark, else the name as text.
+const DEFAULT_LOGO = fileURLToPath(new URL('../public/brand/washbae-logo.png', import.meta.url));
+const isWashbae = (s) => /^washbae\b/i.test(String(s.shopName || 'Washbae'));
+const brandMark = (s) => (s.logoAt ? `<img class="wordmark" src="/logo?v=${new Date(s.logoAt).getTime()}" alt="${escapeHtml(s.shopName)}">`
+  : isWashbae(s) ? `<img class="wordmark" src="/brand/washbae-wordmark.png" alt="${escapeHtml(s.shopName)}">` : `<span>${escapeHtml(s.shopName)}</span>`);
 function page(s, title, body, refresh = false, label = 'Bill &amp; tracking') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=8"></head>
-<body><main class="bill"><div class="brand${s.logoAt ? ' haslogo' : ''}">${s.logoAt ? `<img src="/logo?v=${new Date(s.logoAt).getTime()}" alt="">` : ''}<span>${escapeHtml(s.shopName)}</span><i>${label}</i></div>${body}${s.hours ? `<p class="mono small foot">Open ${escapeHtml(s.hours)}</p>` : ''}</main></body></html>`;
+${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=9"></head>
+<body><main class="bill"><div class="brand">${brandMark(s)}<i>${label}</i></div>${body}${s.hours ? `<p class="mono small foot">Open ${escapeHtml(s.hours)}</p>` : ''}</main></body></html>`;
 }
 
 // Code and pages are re-checked on every load (cheap 304s), so phones always get the newest version; fonts and icons are cached.

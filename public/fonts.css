@@ -6,11 +6,11 @@
 @font-face { font-family: 'Space Mono'; font-weight: 700; font-style: normal; font-display: swap; src: url(/fonts/space-mono-latin-700-normal.woff2) format('woff2'); }
 
 :root {
-  --ink: #0b0b0c;
+  --ink: #1b1712;
   --paper: #ffffff;
-  --pink: #ff2db4;
-  --pink-ink: #c5007f;
-  --pink-soft: #ffe3f4;
+  --pink: #9a5f08;
+  --pink-ink: #85520a;
+  --pink-soft: #fbf3e4;
   --line: #e7e7ea;
   --muted: #6b6b73;
   --ok: #0f9d58;

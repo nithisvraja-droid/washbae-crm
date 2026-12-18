@@ -27,11 +27,11 @@ def twaManifest = [
     name: 'Washbae', // The application name.
     launcherName: 'Washbae', // The name shown on the Android Launcher.
     themeColor: '#FFFFFF', // The color used for the status bar.
-    themeColorDark: '#0B1220', // The color used for the dark status bar.
+    themeColorDark: '#17110B', // The color used for the dark status bar.
     navigationColor: '#FFFFFF', // The color used for the navigation bar.
-    navigationColorDark: '#0B1220', // The color used for the dark navbar.
+    navigationColorDark: '#17110B', // The color used for the dark navbar.
     navigationDividerColor: '#E5E7EB', // The navbar divider color.
-    navigationDividerColorDark: '#1F2937', // The dark navbar divider color.
+    navigationDividerColorDark: '#2A2118', // The dark navbar divider color.
     backgroundColor: '#FFFFFF', // The color used for the splash screen background.
     enableNotifications: false, // Set to true to enable notification delegation.
     // Every shortcut must include the following fields:
