@@ -44,6 +44,10 @@ export function writeInvoicePdf(order, shop, out) {
   doc.font('mono').fontSize(7.5).fillColor(MUTED).text('BILL TO', L, y);
   doc.font('bold').fontSize(11).fillColor(INK).text(order.customerName, L, y + 11);
   doc.font('mono').fontSize(9).fillColor(INK).text(`+91 ${order.customerPhone}`, L, y + 27);
+  if (order.customerGstin) {
+    doc.font('mono').fontSize(9).fillColor(INK).text(`GSTIN: ${order.customerGstin}`, L, y + 39);
+    y += 12;
+  }
   y += 48;
 
   // Items table

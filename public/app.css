@@ -280,3 +280,13 @@ details summary { color: #334155; }
 }
 .chip:not([data-initials])::before, .chip[data-initials='']::before { display: none; }
 .chip:not([data-initials]) { padding: 5px 12px; }
+/* accounts */
+.chips a.tab { flex: none; padding: 7px 14px; border-radius: 99px; border: 1px solid var(--line-2); background: var(--surface); font-size: 13px; font-weight: 600; color: #334155; text-decoration: none; }
+.chips a.tab.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+.tile .s { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.tile.accent { border-left-color: var(--pink); background: var(--pink-soft); }
+.o.void { opacity: 0.55; }
+.o.void .l1 b { text-decoration: line-through; }
+.tbl input { padding: 6px 8px; font-size: 13px; }
+details summary { cursor: pointer; font-size: 14px; }
+.list .o .row .btn { margin-top: 0; }

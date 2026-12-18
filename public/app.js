@@ -3,7 +3,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $('#view');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const rupees = (p) => '₹' + ((p || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+const rupees = (p) => ((p || 0) < 0 ? '−₹' : '₹') + (Math.abs(p || 0) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const IST = { timeZone: 'Asia/Kolkata' };
 const fmtDate = (d) => new Date(d).toLocaleDateString('en-IN', { ...IST, weekday: 'short', day: 'numeric', month: 'short' });
 const fmtTime = (d) => new Date(d).toLocaleString('en-IN', { ...IST, day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
@@ -18,7 +18,7 @@ const STATUS = { received: 'In process', ready: 'Ready', delivered: 'Delivered',
 const STAGES = [['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['ironing', 'Ironing'], ['packing', 'Packing'], ['shelf', 'Shelf']];
 const STAGE_NAME = { received: 'Received', washing: 'Washing', drycleaning: 'Dry clean', ironing: 'Ironing', packing: 'Packing', shelf: 'On shelf' };
 const MODES = ['cash', 'upi', 'card'];
-const blankDraft = () => ({ name: '', phone: '', adv: '', mode: 'cash', discount: '', address: '', notes: '', verified: false });
+const blankDraft = () => ({ gstin: '', name: '', phone: '', adv: '', mode: 'cash', discount: '', address: '', notes: '', verified: false });
 
 const state = {
   user: null, shop: {}, prices: null, group: null, cart: new Map(), draft: blankDraft(), fromJob: null,
@@ -80,6 +80,11 @@ function totals(gross, discount) {
 
 const SVG = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICON = {
+  expenses: SVG('<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>'),
+  cashbook: SVG('<path d="M4 5h13a3 3 0 0 1 3 3v11H7a3 3 0 0 1-3-3z"/><path d="M4 5v11M15 12h5"/>'),
+  suppliers: SVG('<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7"/><circle cx="7" cy="18" r="1.6"/><circle cx="17" cy="18" r="1.6"/>'),
+  stock: SVG('<path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="M3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5"/>'),
+  books: SVG('<path d="M5 4h10a4 4 0 0 1 4 4v12H9a4 4 0 0 1-4-4z"/><path d="M9 9h6M9 13h6"/>'),
   dashboard: SVG('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
   new: SVG('<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M12 8v6M9 11h6"/>'),
   orders: SVG('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>'),
@@ -112,8 +117,10 @@ function shell() {
   const menu = isOwner()
     ? ['#Operations', ['dashboard', 'Today', 'both'], ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'x'],
       '#Customers & money', ['customers', 'Customers', 'x'], ['dues', 'Dues', 'x'], '#Insights', ['analytics', 'Analytics', 'x'], ['reports', 'Reports', 'x'],
+      '#Accounts', ['expenses', 'Expenses', 'x'], ['cashbook', 'Cash & bank', 'x'], ['suppliers', 'Suppliers', 'x'], ['stock', 'Stock', 'x'], ['books', 'Books & GST', 'x'],
       '#Admin', ['prices', 'Prices', 'x'], ['staff', 'Staff', 'x'], ['settings', 'Settings', 'x'], ['setup', 'Connect apps', 'x'], ['more', 'More', 'm']]
-    : ['#Operations', ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'both'], ['dues', 'Dues', 'x'], ['more', 'More', 'm']];
+    : ['#Operations', ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'both'], ['dues', 'Dues', 'x'],
+      '#Shop', ['expenses', 'Expenses', 'x'], ['stock', 'Stock', 'x'], ['more', 'More', 'm']];
   const phoneKeys = menu.filter((m) => Array.isArray(m) && m[2] !== 'x').map((m) => m[0]);
   const phoneCur = phoneKeys.includes(cur) ? cur : 'more';
   $('#nav').innerHTML = menu.map((m) => {
@@ -129,7 +136,7 @@ $('#logout').onclick = () => act(async () => {
   location.hash = '#/login';
 });
 
-const OWNER_ONLY = ['dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup'];
+const OWNER_ONLY = ['dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'cashbook', 'suppliers', 'books'];
 async function route() {
   const [, page, arg] = location.hash.split('/');
   if (!state.user && page !== 'login') return (location.hash = '#/login');
@@ -137,7 +144,7 @@ async function route() {
   if (!isOwner() && OWNER_ONLY.includes(page)) return (location.hash = '#/new');
   shell();
   window.scrollTo(0, 0);
-  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more };
+  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg) };
   try { await (pages[page] || newBill)(); } catch (e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
@@ -182,6 +189,7 @@ async function newBill(arg) {
     <div class="card">
       <div class="field"><label for="cphone">Mobile number</label><input id="cphone" type="tel" inputmode="numeric" maxlength="14" placeholder="98429 27474" value="${esc(d.phone)}"></div>
       <div class="field" style="margin:0"><label for="cname">Customer name</label><input id="cname" type="text" autocomplete="off" maxlength="60" value="${esc(d.name)}"></div>
+      ${state.shop.gstRate > 0 ? `<div class="field" style="margin:12px 0 0"><label for="cgstin">Customer GSTIN <span class="muted">(business customers only)</span></label><input id="cgstin" type="text" maxlength="15" autocapitalize="characters" placeholder="33ABCDE1234F1Z5" value="${esc(d.gstin || '')}"></div>` : ''}
       <p class="mono muted" id="known" style="font-size:12px;margin:8px 0 0"></p>
     </div>
     <h2>Items</h2>
@@ -206,6 +214,7 @@ async function newBill(arg) {
     </div></div>`;
 
   $('#cname').oninput = (e) => (d.name = e.target.value);
+  $('#cgstin') && ($('#cgstin').oninput = (e) => (d.gstin = e.target.value.toUpperCase()));
   $('#cphone').oninput = (e) => {
     d.phone = e.target.value;
     if (d.phone.replace(/\D/g, '').length >= 10) lookup(d.phone);
@@ -279,7 +288,7 @@ async function saveBill() {
   const o = await api('/api/orders', {
     method: 'POST',
     body: {
-      customerName: d.name, customerPhone: d.phone, address: d.address, discount: d.discount, notes: d.notes, verified: d.verified,
+      customerName: d.name, customerPhone: d.phone, customerGstin: d.gstin || '', address: d.address, discount: d.discount, notes: d.notes, verified: d.verified,
       items: [...state.cart].map(([code, qty]) => ({ code, qty })),
       payment: d.adv.trim() ? { amount: d.adv.trim(), mode: d.mode } : undefined,
       jobId: state.fromJob?._id,
@@ -682,8 +691,9 @@ async function reports() {
       ${r.byStaff.map((s) => `<tr><td>${esc(s.name)}</td><td class="r"><b>${rupees(s.cash)}</b></td><td class="r">${rupees(s.upi)}</td><td class="r">${rupees(s.card)}</td></tr>`).join('')}</table>` : '<p class="mono muted" style="margin:0;font-size:13px">No payments that day.</p>'}</div>
     <h2>Payments · ${r.payments.length}</h2>
     <div class="card">${r.payments.map((p) => `<div class="kv"><span>${new Date(p.at).toLocaleTimeString('en-IN', { ...IST, hour: 'numeric', minute: '2-digit' })} · ${esc(p.orderNo)} · ${p.mode.toUpperCase()}${p.by?.name ? ` · ${esc(p.by.name)}` : ''}</span><span>${rupees(p.amountPaise)}</span></div>`).join('') || '<p class="mono muted" style="margin:0;font-size:13px">None.</p>'}</div>
-    <h2>Export for Tally / Excel</h2>
+    <h2>Export for Excel</h2>
     <div class="card">
+      <p class="mono muted" style="font-size:13px;margin:0 0 10px">For your CA's Tally, use <a href="#/books/tally">Books › Tally export</a>: it sends bills, receipts, expenses and payments as proper Tally vouchers.</p>
       <div class="row"><div><label for="ef">From</label><input id="ef" type="date" value="${from}" max="${ymd()}"></div><div><label for="et">To</label><input id="et" type="date" value="${date}" max="${ymd()}"></div></div>
       <div class="row" style="margin-top:12px"><a class="btn" id="xs" href="#">Sales CSV</a><a class="btn" id="xp" href="#">Payments CSV</a></div>
       <a class="btn ghost block" href="/api/export/backup.json" style="margin-top:10px">Download full backup (JSON)</a>
@@ -1098,8 +1108,12 @@ function more() {
       ['analytics', 'Week & month analytics', 'Trends, services, staff performance, machines, ratings'],
       ['customers', 'Customers', 'Customer list, history, WhatsApp offers'],
       ['reports', 'Reports & exports', 'Daily collections, staff cash, Tally CSV'], ['prices', 'Price list', 'Prices and ready-by days'],
+      ['expenses', 'Expenses & purchases', 'Bills, suppliers, salaries, petty cash'], ['cashbook', 'Cash & bank', 'Balances, daily cash count, deposits'],
+      ['suppliers', 'Suppliers', 'Who you buy from and what you owe'], ['stock', 'Stock', 'Detergent, covers, hangers and other supplies'],
+      ['books', 'Books, GST & Tally', 'Profit & loss, GST returns, Tally export'],
       ['staff', 'Staff', 'Add staff, PINs, discount permission'], ['settings', 'Shop settings', 'GST, UPI, bill details, booking link']]
-    : [['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'], ['facility', 'Facility board', 'Orders by station']];
+    : [['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'], ['facility', 'Facility board', 'Orders by station'],
+      ['expenses', 'Expenses', 'Record petty cash spent for the shop'], ['stock', 'Stock', 'Record supplies used']];
   view.innerHTML = `
     <h1>more <b class="p">tools</b></h1>
     <p class="kicker">Logged in as ${esc(state.user.name)}</p>
@@ -1109,6 +1123,411 @@ function more() {
       <a class="o" href="/book" target="_blank" rel="noopener"><div class="l1"><b>Customer booking page</b><span>↗</span></div><div class="l2"><span>What customers see when they book a pickup</span></div></a>
     </div>`;
   $('#installBtn') && ($('#installBtn').onclick = async () => { installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; more(); });
+}
+
+// ---------- accounts: expenses, suppliers, cash & bank, stock, books ----------
+const segOn = (id, fn) => $$(`#${id} button`).forEach((b) => { b.onclick = () => { $$(`#${id} button`).forEach((x) => x.classList.toggle('on', x === b)); fn(b.dataset.v); }; });
+const MODE_NAMES = { cash: 'Cash', upi: 'UPI', bank: 'Bank', card: 'Card' };
+const fy = () => { const t = ymd(); const y = Number(t.slice(0, 4)) - (Number(t.slice(5, 7)) < 4 ? 1 : 0); return [`${y}-04-01`, t]; };
+function periodFor(k) {
+  if (k === 'fy') return fy();
+  if (k === 'month' || k === 'last' || k === '7' || k === '30') return rangeFor(k);
+  return state.bRange || rangeFor('month');
+}
+const periodPicker = (id, on) => `${seg(id, [['month', 'This month'], ['last', 'Last month'], ['fy', 'This year'], ['custom', 'Custom']], on)}
+  <div class="row ${on === 'custom' ? '' : 'hidden'}" id="${id}c" style="margin-top:10px"><div><label for="${id}f">From</label><input id="${id}f" type="date" max="${ymd()}" value="${periodFor(on)[0]}"></div><div><label for="${id}t">To</label><input id="${id}t" type="date" max="${ymd()}" value="${periodFor(on)[1]}"></div></div>`;
+function wirePeriod(id, again) {
+  segOn(id, (v) => { state.bPeriod = v; if (v === 'custom') { $(`#${id}c`).classList.remove('hidden'); } else again(); });
+  const custom = () => { state.bRange = [$(`#${id}f`).value, $(`#${id}t`).value]; state.bPeriod = 'custom'; again(); };
+  $(`#${id}f`).onchange = custom;
+  $(`#${id}t`).onchange = custom;
+}
+const none = (t) => `<p class="mono muted" style="margin:0;font-size:13px">${t}</p>`;
+
+async function expenses() {
+  const owner = isOwner();
+  const meta = state.bMeta = await api('/api/books/meta');
+  const p = state.bPeriod || 'month';
+  const [from, to] = periodFor(p);
+  const f = state.eFilter || {};
+  const q = new URLSearchParams({ from, to, ...(f.category ? { category: f.category } : {}), ...(f.supplier ? { supplier: f.supplier } : {}), ...(f.unpaid ? { unpaid: 1 } : {}) });
+  const r = await api(`/api/expenses?${q}`);
+  const catName = Object.fromEntries(meta.categories.map((c) => [c.key, c.label]));
+  view.innerHTML = `
+    <h1>Expenses <b class="p">&amp; purchases</b></h1>
+    <p class="kicker">${owner ? `${fmtDate(from)} to ${fmtDate(to)} · ${rupees(r.totalPaise)} spent${r.unpaidPaise ? ` · <b style="color:var(--warn)">${rupees(r.unpaidPaise)} still to pay</b>` : ''}` : 'Record money you spent for the shop. Your last 7 days are below.'}</p>
+    <button class="btn primary block" id="addE">+ Add expense or bill</button>
+    <form class="card hidden" id="ef" style="margin-top:12px"></form>
+    ${owner ? `<div class="card" style="margin-top:12px">${periodPicker('ep', p)}
+      <div class="row" style="margin-top:10px"><div><label for="efc">Type</label><select id="efc"><option value="">All types</option>${meta.categories.map((c) => `<option value="${c.key}" ${f.category === c.key ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}</select></div>
+      <div><label for="efs">Supplier</label><select id="efs"><option value="">All suppliers</option>${meta.suppliers.map((s) => `<option value="${s._id}" ${f.supplier === s._id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div></div>
+      <label class="mini" style="margin-top:10px"><input type="checkbox" id="efu" ${f.unpaid ? 'checked' : ''}> Only bills still to pay</label></div>` : ''}
+    <div class="list" style="margin-top:12px">${r.list.map((e) => `
+      <div class="o${e.voided?.at ? ' void' : ''}">
+        <div class="l1"><span><b class="mono">${esc(e.no)}</b> · ${esc(catName[e.category] || e.category)}</span><span class="mono"><b>${rupees(e.totalPaise)}</b></span></div>
+        <div class="l2"><span>${fmtDate(e.date)}${e.supplier?.name ? ` · ${esc(e.supplier.name)}${e.billNo ? ` bill ${esc(e.billNo)}` : ''}` : ''}${e.staff?.name ? ` · ${esc(e.staff.name)}` : ''}${e.description ? ` · ${esc(e.description)}` : ''}</span>
+          <span>${e.voided?.at ? '<span class="pill cancelled">Voided</span>' : e.balancePaise > 0 ? `<span class="pill received">To pay ${rupees(e.balancePaise)}</span>` : `<span class="pill delivered">Paid${e.payments?.length ? ' · ' + [...new Set(e.payments.map((x) => MODE_NAMES[x.mode]))].join(', ') : ''}</span>`}</span></div>
+        ${e.gstRate ? `<div class="l2"><span>GST ${e.gstRate}% · ${rupees((e.cgstPaise || 0) + (e.sgstPaise || 0) + (e.igstPaise || 0))}${e.itc ? ' · credit claimed' : ''}</span>${e.stock?.qty ? `<span>+${e.stock.qty} ${esc(e.stock.unit)} ${esc(e.stock.name)}</span>` : ''}</div>` : e.stock?.qty ? `<div class="l2"><span>+${e.stock.qty} ${esc(e.stock.unit)} ${esc(e.stock.name)}</span></div>` : ''}
+        ${e.voided?.at ? `<div class="l2"><span>Voided: ${esc(e.voided.reason)}</span></div>` : ''}
+        ${owner && !e.voided?.at ? `<div class="row" style="margin-top:10px">${e.balancePaise > 0 ? `<button class="btn black" data-pay="${e._id}" data-bal="${e.balancePaise}">Pay</button>` : ''}<button class="btn ghost" data-void="${e._id}">Void</button></div>` : ''}
+      </div>`).join('') || '<p class="empty">Nothing recorded yet.</p>'}</div>`;
+  $('#addE').onclick = () => { $('#addE').classList.add('hidden'); expenseForm(); };
+  if (owner) {
+    wirePeriod('ep', expenses);
+    $('#efc').onchange = (e) => { state.eFilter = { ...f, category: e.target.value }; expenses(); };
+    $('#efs').onchange = (e) => { state.eFilter = { ...f, supplier: e.target.value }; expenses(); };
+    $('#efu').onchange = (e) => { state.eFilter = { ...f, unpaid: e.target.checked }; expenses(); };
+  }
+  $$('[data-pay]').forEach((b) => { b.onclick = () => act(async () => {
+    const amount = prompt(`How much did you pay? (₹${amountInput(Number(b.dataset.bal))} is due)`, amountInput(Number(b.dataset.bal)));
+    if (!amount) return;
+    const mode = (prompt('Paid by: cash, upi, bank or card?', 'bank') || '').trim().toLowerCase();
+    if (!mode) return;
+    await api(`/api/expenses/${b.dataset.pay}/pay`, { method: 'POST', body: { amount, mode } });
+    toast('Payment recorded');
+    await expenses();
+  }); });
+  $$('[data-void]').forEach((b) => { b.onclick = () => act(async () => {
+    const reason = prompt('Why are you voiding this entry? It stays in the list, crossed out.');
+    if (!reason) return;
+    await api(`/api/expenses/${b.dataset.void}/void`, { method: 'POST', body: { reason } });
+    toast('Voided');
+    await expenses();
+  }); });
+}
+
+function expenseForm() {
+  const owner = isOwner();
+  const meta = state.bMeta;
+  const form = $('#ef');
+  form.classList.remove('hidden');
+  const f = { category: meta.categories[0].key, rate: 0, inclusive: true, mode: 'cash', supplier: '' };
+  form.innerHTML = `
+    <div class="row"><div><label for="xd">Bill date</label><input id="xd" type="date" max="${ymd()}" value="${ymd()}"></div>
+      <div><label for="xc">What for</label><select id="xc">${meta.categories.map((c) => `<option value="${c.key}">${esc(c.label)}</option>`).join('')}</select></div></div>
+    <div class="field" id="xstaffW" style="margin-top:12px"><label for="xstaff">Staff member</label><select id="xstaff">${(meta.team || []).map((u) => `<option value="${u._id}">${esc(u.name)}</option>`).join('')}</select></div>
+    <div class="row" style="margin-top:12px"><div><label for="xa">Bill amount ₹</label><input id="xa" type="text" inputmode="decimal" placeholder="0" required></div>
+      <div><label>GST on the bill</label>${seg('xr', [['0', 'None'], ['5', '5%'], ['12', '12%'], ['18', '18%']], '0')}</div></div>
+    <div id="xgstW" class="hidden" style="margin-top:8px"><label class="mini"><input type="checkbox" id="xinc" checked> The amount already includes GST</label><p class="mono muted" id="xsplit" style="font-size:12px;margin:6px 0 0"></p></div>
+    ${owner ? `<div class="field" style="margin-top:12px"><label for="xs">Supplier</label><select id="xs"><option value="">None, paid on the spot</option>${meta.suppliers.map((s) => `<option value="${s._id}">${esc(s.name)}${s.gstin ? ' · GST registered' : ''}</option>`).join('')}</select>
+      <p class="mono muted" style="font-size:12px;margin:6px 0 0">New supplier? <a href="#/suppliers">Add them first</a>. Bills you pay later need a supplier.</p></div>
+    <div id="xsupW" class="hidden"><div class="row"><div><label for="xb">Supplier bill no.</label><input id="xb" type="text" maxlength="40"></div><div><label for="xp">Paid now ₹</label><input id="xp" type="text" inputmode="decimal" placeholder="0 = pay later"></div></div>
+      <label class="mini hidden" id="xitcW" style="margin-top:10px"><input type="checkbox" id="xitc" checked> Claim this GST back (input tax credit)</label>
+      <label class="mini hidden" id="xisW" style="margin-top:6px"><input type="checkbox" id="xis"> Supplier is in another state (IGST)</label></div>` : ''}
+    <div class="field hidden" id="xrecW" style="margin-top:12px"><label for="xrec">Recover from their advance ₹</label><input id="xrec" type="text" inputmode="decimal" placeholder="0"></div>
+    <div id="xmodeW" style="margin-top:12px"><label>Paid by</label>${seg('xm', [['cash', 'Cash'], ['upi', 'UPI'], ['bank', 'Bank'], ['card', 'Card']], 'cash')}</div>
+    ${meta.stock.length ? `<div class="row hidden" id="xstW" style="margin-top:12px"><div><label for="xst">Adds to stock</label><select id="xst"><option value="">No</option>${meta.stock.map((i) => `<option value="${i._id}">${esc(i.name)} (${esc(i.unit)})</option>`).join('')}</select></div><div><label for="xq">Quantity</label><input id="xq" type="text" inputmode="decimal" placeholder="0"></div></div>` : ''}
+    <div class="field" style="margin-top:12px"><label for="xn">Note</label><input id="xn" type="text" maxlength="120" placeholder="e.g. 20 kg detergent, October rent"></div>
+    <div class="row"><button class="btn primary">Save</button><button class="btn ghost" type="button" id="xcancel">Cancel</button></div>`;
+  const sup = () => meta.suppliers.find((s) => s._id === f.supplier);
+  const refresh = () => {
+    const cat = meta.categories.find((c) => c.key === f.category);
+    $('#xstaffW').classList.toggle('hidden', !['salary', 'advance'].includes(f.category));
+    $('#xrecW').classList.toggle('hidden', f.category !== 'salary');
+    $('#xgstW').classList.toggle('hidden', !Number(f.rate));
+    if ($('#xstW')) $('#xstW').classList.toggle('hidden', !['detergent', 'packaging'].includes(f.category));
+    if (owner) {
+      $('#xsupW').classList.toggle('hidden', !f.supplier);
+      const s = sup();
+      $('#xitcW').classList.toggle('hidden', !(s?.gstin && Number(f.rate) && cat?.kind !== 'advance'));
+      $('#xisW').classList.toggle('hidden', !(s && Number(f.rate)));
+      if (s && $('#xis').dataset.set !== s._id) { $('#xis').checked = Boolean(s.interState); $('#xis').dataset.set = s._id; }
+    }
+    const paidNow = f.supplier ? $('#xp').value.trim() : 'all';
+    $('#xmodeW').classList.toggle('hidden', paidNow === '' || paidNow === '0');
+    const amt = Number(String($('#xa').value).replace(/[,₹\s]/g, ''));
+    const r = Number(f.rate);
+    if (r && amt > 0) {
+      const taxable = $('#xinc').checked ? amt * 100 / (100 + r) : amt;
+      $('#xsplit').textContent = `Value ₹${taxable.toFixed(2)} + GST ₹${(taxable * r / 100).toFixed(2)} = ₹${(taxable * (1 + r / 100)).toFixed(2)}`;
+    }
+  };
+  $('#xc').onchange = (e) => { f.category = e.target.value; refresh(); };
+  segOn('xr', (v) => { f.rate = v; refresh(); });
+  segOn('xm', (v) => { f.mode = v; });
+  $('#xa').oninput = refresh;
+  $('#xinc').onchange = refresh;
+  if (owner) { $('#xs').onchange = (e) => { f.supplier = e.target.value; refresh(); }; $('#xp').oninput = refresh; }
+  $('#xcancel').onclick = () => { form.classList.add('hidden'); $('#addE').classList.remove('hidden'); };
+  refresh();
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    act(async () => {
+      const body = {
+        date: $('#xd').value, category: f.category, amount: $('#xa').value, gstRate: Number(f.rate), inclusive: $('#xinc').checked,
+        description: $('#xn').value, mode: f.mode,
+      };
+      if (['salary', 'advance'].includes(f.category)) body.staffId = $('#xstaff').value;
+      if (f.category === 'salary') body.advanceRecovered = $('#xrec').value;
+      if (owner && f.supplier) Object.assign(body, { supplierId: f.supplier, billNo: $('#xb').value, paidNow: $('#xp').value.trim() || '0', itc: $('#xitc').checked, interState: $('#xis').checked });
+      if ($('#xst') && $('#xst').value && !$('#xstW').classList.contains('hidden')) Object.assign(body, { stockId: $('#xst').value, stockQty: $('#xq').value });
+      const r = await api('/api/expenses', { method: 'POST', body });
+      toast(`Saved ${r.no}`);
+      await expenses();
+    });
+  };
+}
+
+async function suppliers() {
+  const list = await api('/api/suppliers');
+  const owed = list.reduce((n, s) => n + s.owedPaise, 0);
+  view.innerHTML = `
+    <h1>Suppliers</h1>
+    <p class="kicker">${list.filter((s) => s.active).length} suppliers · you owe ${rupees(owed)}</p>
+    <form class="card" id="sf">
+      <div class="row"><div><label for="sn">Name</label><input id="sn" type="text" maxlength="80" required placeholder="e.g. Sri Murugan Chemicals"></div><div><label for="sp">Phone</label><input id="sp" type="tel" maxlength="20"></div></div>
+      <div class="field" style="margin-top:12px"><label for="sg">GSTIN <span class="muted">(if they give GST bills)</span></label><input id="sg" type="text" maxlength="15" autocapitalize="characters" placeholder="33ABCDE1234F1Z5"></div>
+      <label class="mini"><input type="checkbox" id="si"> Supplier is outside ${esc((state.bState) || 'Tamil Nadu')} (bills have IGST)</label>
+      <button class="btn primary block" style="margin-top:12px">Add supplier</button>
+    </form>
+    <div class="list" style="margin-top:12px">${list.map((s) => `
+      <div class="o${s.active ? '' : ' void'}">
+        <div class="l1"><span><b>${esc(s.name)}</b>${s.phone ? ` · <a class="mono" href="tel:${esc(s.phone)}">${esc(s.phone)}</a>` : ''}</span><span class="mono">${s.owedPaise ? `<b style="color:var(--warn)">${rupees(s.owedPaise)} due</b>` : 'Nothing due'}</span></div>
+        <div class="l2"><span>${s.gstin ? `GSTIN ${esc(s.gstin)}${s.interState ? ' · other state' : ''}` : 'No GSTIN'} · ${s.bills} bill${s.bills === 1 ? '' : 's'} · ${rupees(s.billedPaise)} in all</span></div>
+        <div class="row" style="margin-top:10px">${s.owedPaise ? `<button class="btn black" data-bills="${s._id}">Bills to pay</button>` : `<button class="btn ghost" data-all="${s._id}">All bills</button>`}<button class="btn ghost" data-act="${s._id}" data-on="${s.active ? 0 : 1}">${s.active ? 'Hide' : 'Show again'}</button></div>
+      </div>`).join('') || '<p class="empty">No suppliers yet.</p>'}</div>`;
+  $('#sf').onsubmit = (e) => {
+    e.preventDefault();
+    act(async () => {
+      await api('/api/suppliers', { method: 'POST', body: { name: $('#sn').value, phone: $('#sp').value, gstin: $('#sg').value, interState: $('#si').checked } });
+      toast('Supplier added');
+      await suppliers();
+    });
+  };
+  $$('[data-bills]').forEach((b) => { b.onclick = () => { state.eFilter = { supplier: b.dataset.bills, unpaid: true }; state.bPeriod = 'fy'; location.hash = '#/expenses'; }; });
+  $$('[data-all]').forEach((b) => { b.onclick = () => { state.eFilter = { supplier: b.dataset.all }; state.bPeriod = 'fy'; location.hash = '#/expenses'; }; });
+  $$('[data-act]').forEach((b) => { b.onclick = () => act(async () => { await api(`/api/suppliers/${b.dataset.act}`, { method: 'PATCH', body: { active: b.dataset.on === '1' } }); await suppliers(); }); });
+}
+
+async function cashbook() {
+  const day = state.cbDay || ymd();
+  const r = await api(`/api/cashbook?from=${day}&to=${day}`);
+  const today = day === ymd();
+  view.innerHTML = `
+    <h1>Cash <b class="p">&amp; bank</b></h1>
+    <p class="kicker">${fmtDate(day)}${today ? ' · today' : ''}</p>
+    ${r.setup ? '' : '<div class="card" style="border-color:var(--pink-line);background:var(--pink-soft)"><b>Set your opening balances first.</b><p class="mono" style="font-size:13px;margin:6px 0 0">Enter the cash in the drawer and the bank balance on the day you start, in <a href="#/books/setup">Books › Setup</a>. Until then, balances start from zero.</p></div>'}
+    <div class="card"><label for="cbd">Day</label><input id="cbd" type="date" max="${ymd()}" value="${day}"></div>
+    <div class="tiles">
+      <div class="tile"><div class="k">Cash in hand</div><div class="v">${rupees(r.closing.cash)}</div><div class="s">opened at ${rupees(r.opening.cash)}</div></div>
+      <div class="tile"><div class="k">${esc(r.bankName)}</div><div class="v">${rupees(r.closing.bank)}</div><div class="s">opened at ${rupees(r.opening.bank)}</div></div>
+      <div class="tile"><div class="k">Cash in / out</div><div class="v">${rupees(r.totals.cash.in)}</div><div class="s">out ${rupees(r.totals.cash.out)}</div></div>
+      <div class="tile"><div class="k">Bank in / out</div><div class="v">${rupees(r.totals.bank.in)}</div><div class="s">out ${rupees(r.totals.bank.out)}</div></div>
+    </div>
+    <h2>Close the cash drawer</h2>
+    <div class="card">${r.close ? `<div class="kv"><span>Expected</span><span>${rupees(r.close.expectedPaise)}</span></div><div class="kv"><span>Counted</span><span>${rupees(r.close.countedPaise)}</span></div>
+      <div class="kv"><span><b>Difference</b></span><span><b style="color:${r.close.differencePaise ? 'var(--warn)' : 'inherit'}">${r.close.differencePaise > 0 ? '+' : ''}${rupees(r.close.differencePaise)}</b></span></div>
+      <p class="mono muted" style="font-size:12px;margin:8px 0 0">Closed by ${esc(r.close.by?.name || '')}${r.close.note ? ' · ' + esc(r.close.note) : ''}</p>`
+      : `<form id="ccf"><p class="mono muted" style="font-size:13px;margin:0 0 10px">The books say <b>${rupees(r.closing.cash)}</b> should be in the drawer. Count it and enter what is really there.</p>
+      <div class="row"><div><label for="ccn">Cash counted ₹</label><input id="ccn" type="text" inputmode="decimal" required></div><div><label for="ccnote">Note</label><input id="ccnote" type="text" maxlength="120" placeholder="optional"></div></div>
+      <button class="btn black block" style="margin-top:12px">Close ${today ? "today's" : 'this day\'s'} cash</button></form>`}</div>
+    <h2>Money moved without a bill</h2>
+    <form class="card" id="mf">
+      <div class="row"><div><label for="mt">What happened</label><select id="mt"><option value="deposit">Cash deposited in bank</option><option value="withdraw">Cash withdrawn from bank</option><option value="drawings">Owner took money for personal use</option><option value="capital">Owner put money into the shop</option><option value="income">Other income (scrap sale, interest)</option></select></div>
+        <div><label for="ma">Amount ₹</label><input id="ma" type="text" inputmode="decimal" required></div></div>
+      <div class="row" style="margin-top:12px"><div id="maccW"><label>Cash or bank</label>${seg('macc', [['cash', 'Cash'], ['bank', 'Bank']], 'cash')}</div><div><label for="mn">Note</label><input id="mn" type="text" maxlength="120"></div></div>
+      <button class="btn primary block" style="margin-top:12px">Record on ${fmtDate(day)}</button>
+    </form>
+    <h2>Every entry · ${r.lines.length}</h2>
+    <div class="card">${r.lines.length ? `<table class="tbl"><tr><th>Time</th><th>Entry</th><th></th><th class="r">In</th><th class="r">Out</th><th class="r">Balance</th></tr>
+      ${r.lines.map((l) => `<tr><td class="mono">${new Date(l.at).toLocaleTimeString('en-IN', { ...IST, hour: 'numeric', minute: '2-digit' })}</td><td>${esc(l.text)}<br><small class="muted">${esc(l.ref)}</small></td><td><span class="pill ${l.account === 'cash' ? 'received' : 'delivered'}">${l.account === 'cash' ? 'Cash' : 'Bank'}</span></td>
+        <td class="r">${l.amountPaise > 0 ? rupees(l.amountPaise) : ''}</td><td class="r">${l.amountPaise < 0 ? rupees(-l.amountPaise) : ''}</td><td class="r mono">${rupees(l.balancePaise)}</td></tr>`).join('')}</table>` : none('No money moved this day.')}</div>`;
+  $('#cbd').onchange = (e) => { state.cbDay = e.target.value; cashbook(); };
+  let acc = 'cash';
+  segOn('macc', (v) => { acc = v; });
+  const maccShow = () => $('#maccW').classList.toggle('hidden', ['deposit', 'withdraw'].includes($('#mt').value));
+  $('#mt').onchange = maccShow;
+  maccShow();
+  $('#mf').onsubmit = (e) => {
+    e.preventDefault();
+    act(async () => {
+      await api('/api/cash-entries', { method: 'POST', body: { type: $('#mt').value, account: acc, amount: $('#ma').value, note: $('#mn').value, date: day } });
+      toast('Recorded');
+      await cashbook();
+    });
+  };
+  $('#ccf') && ($('#ccf').onsubmit = (e) => {
+    e.preventDefault();
+    act(async () => {
+      const c = await api('/api/cash-close', { method: 'POST', body: { day, counted: $('#ccn').value, note: $('#ccnote').value } });
+      toast(c.differencePaise ? `Closed · difference ${rupees(c.differencePaise)} booked` : 'Closed · cash matches');
+      await cashbook();
+    });
+  });
+}
+
+async function stock() {
+  const owner = isOwner();
+  const r = await api('/api/stock');
+  const low = r.items.filter((i) => i.reorderAt > 0 && i.qty <= i.reorderAt);
+  view.innerHTML = `
+    <h1>Stock</h1>
+    <p class="kicker">${r.items.length} supplies${low.length ? ` · <b style="color:var(--warn)">${low.length} running low</b>` : ''}</p>
+    <div class="list">${r.items.map((i) => `
+      <div class="o">
+        <div class="l1"><span><b>${esc(i.name)}</b></span><span class="mono"><b>${Number(i.qty.toFixed(3))} ${esc(i.unit)}</b></span></div>
+        <div class="l2"><span>${i.reorderAt ? `Reorder at ${i.reorderAt} ${esc(i.unit)}` : 'No reorder level'}</span>${i.reorderAt && i.qty <= i.reorderAt ? '<span class="pill received">Buy more</span>' : ''}</div>
+        <div class="row" style="margin-top:10px"><button class="btn black" data-use="${i._id}" data-unit="${esc(i.unit)}">Used some</button>${owner ? `<button class="btn ghost" data-adj="${i._id}" data-unit="${esc(i.unit)}">Correct count</button>` : ''}</div>
+      </div>`).join('') || '<p class="empty">No stock items yet.</p>'}</div>
+    ${owner ? `<h2>Add a supply to track</h2>
+    <form class="card" id="stf"><div class="row"><div><label for="stn">Item</label><input id="stn" type="text" maxlength="60" required placeholder="e.g. Detergent powder"></div><div><label for="stu">Unit</label><input id="stu" type="text" maxlength="12" value="kg"></div></div>
+      <div class="field" style="margin-top:12px"><label for="str">Warn me when it falls to</label><input id="str" type="text" inputmode="decimal" placeholder="e.g. 5"></div>
+      <button class="btn primary block">Add item</button>
+      <p class="mono muted" style="font-size:12px;margin:8px 0 0">Stock goes up when you add a detergent or packaging bill and pick the item. Staff record what they use.</p></form>` : ''}
+    <h2>Recent movements</h2>
+    <div class="card">${r.moves.map((m) => `<div class="kv"><span>${fmtTime(m.at)} · ${esc(m.item.name)} · ${m.kind === 'in' ? 'Bought' : m.kind === 'use' ? 'Used' : 'Corrected'}${m.ref ? ` (${esc(m.ref)})` : ''}${m.by?.name ? ` · ${esc(m.by.name)}` : ''}${m.note ? ` · ${esc(m.note)}` : ''}</span><span class="mono">${m.qty > 0 ? '+' : ''}${Number(m.qty.toFixed(3))} ${esc(m.item.unit)}</span></div>`).join('') || none('Nothing yet.')}</div>`;
+  $$('[data-use]').forEach((b) => { b.onclick = () => act(async () => {
+    const qty = prompt(`How much was used (${b.dataset.unit})?`);
+    if (!qty) return;
+    await api(`/api/stock/${b.dataset.use}/move`, { method: 'POST', body: { kind: 'use', qty } });
+    toast('Recorded');
+    await stock();
+  }); });
+  $$('[data-adj]').forEach((b) => { b.onclick = () => act(async () => {
+    const qty = prompt(`Add or remove how much (${b.dataset.unit})? Use a minus sign to remove, e.g. -2`);
+    if (!qty) return;
+    const note = prompt('Reason (e.g. counted the store room)') || '';
+    await api(`/api/stock/${b.dataset.adj}/move`, { method: 'POST', body: { kind: 'adjust', qty, note } });
+    toast('Corrected');
+    await stock();
+  }); });
+  $('#stf') && ($('#stf').onsubmit = (e) => {
+    e.preventDefault();
+    act(async () => {
+      await api('/api/stock', { method: 'POST', body: { name: $('#stn').value, unit: $('#stu').value, reorderAt: $('#str').value } });
+      toast('Item added');
+      await stock();
+    });
+  });
+}
+
+async function books(tab) {
+  const t = ['pnl', 'gst', 'tally', 'staff', 'setup'].includes(tab) ? tab : 'pnl';
+  view.innerHTML = `
+    <h1>Books, <b class="p">GST &amp; Tally</b></h1>
+    <p class="kicker">Profit, GST returns and the file for your CA</p>
+    <div class="chips" id="btabs">${[['pnl', 'Profit & loss'], ['gst', 'GST'], ['tally', 'Tally export'], ['staff', 'Staff money'], ['setup', 'Setup']].map(([k, n]) => `<a class="tab ${k === t ? 'on' : ''}" href="#/books/${k}">${n}</a>`).join('')}</div>
+    <div id="bbody" style="margin-top:12px"><p class="empty">Loading…</p></div>`;
+  await ({ pnl: booksPnl, gst: booksGst, tally: booksTally, staff: booksStaff, setup: booksSetup })[t]();
+}
+
+async function booksPnl() {
+  const p = state.bPeriod || 'month';
+  const [from, to] = periodFor(p);
+  const r = await api(`/api/books/pnl?from=${from}&to=${to}`);
+  const line = (k, v, strong = false, neg = false) => `<div class="kv"><span>${strong ? `<b>${k}</b>` : k}</span><span class="mono">${strong ? '<b>' : ''}${neg && v ? '− ' : ''}${rupees(Math.abs(v))}${strong ? '</b>' : ''}</span></div>`;
+  const direct = r.lines.filter((l) => l.kind === 'direct');
+  const indirect = r.lines.filter((l) => l.kind === 'indirect');
+  $('#bbody').innerHTML = `
+    <div class="card">${periodPicker('bp', p)}</div>
+    <div class="card dark hero" style="margin-top:12px"><div class="k">Net profit · ${fmtDate(from)} to ${fmtDate(to)}</div><div class="v">${r.netProfitPaise < 0 ? '− ' : ''}${rupees(Math.abs(r.netProfitPaise))}</div>
+      <div class="s">${r.bills} bills · sales ${rupees(r.salesPaise)} · spent ${rupees(r.directPaise + r.indirectPaise)}</div></div>
+    <div class="card" style="margin-top:12px">
+      ${line('Laundry sales (before GST)', r.salesPaise)}
+      ${r.discountPaise ? `<p class="mono muted" style="font-size:12px;margin:0 0 6px">After ${rupees(r.discountPaise)} of discounts</p>` : ''}
+      ${direct.map((l) => line(esc(l.label), l.paise, false, true)).join('')}
+      ${line('Gross profit', r.grossProfitPaise, true)}
+      ${r.otherIncomePaise ? line('Other income', r.otherIncomePaise) : ''}
+      ${r.cashDiffPaise ? line(r.cashDiffPaise > 0 ? 'Cash excess' : 'Cash short', r.cashDiffPaise, false, r.cashDiffPaise < 0) : ''}
+      ${indirect.map((l) => line(esc(l.label), l.paise, false, true)).join('')}
+      ${line('Net profit', r.netProfitPaise, true, r.netProfitPaise < 0)}
+    </div>
+    <h2>Not counted as expenses</h2>
+    <div class="card">${line('Machines & equipment bought', r.assetsPaise)}${line('Advances given to staff', r.advancesPaise)}${line('Owner drawings', r.drawingsPaise)}
+      <p class="mono muted" style="font-size:12px;margin:8px 0 0">Figures leave out GST you collect and GST you can claim back. Depreciation and the balance sheet are done by your CA in Tally.</p></div>`;
+  wirePeriod('bp', () => books('pnl'));
+}
+
+async function booksGst() {
+  const month = state.gMonth || ymd().slice(0, 7);
+  const g = await api(`/api/books/gst?month=${month}`);
+  const tr = (cells) => `<tr>${cells.map((c, i) => `<td class="${i ? 'r' : ''}">${c}</td>`).join('')}</tr>`;
+  $('#bbody').innerHTML = `
+    <div class="card"><label for="gm">Month</label><input id="gm" type="month" max="${ymd().slice(0, 7)}" value="${month}"></div>
+    ${!g.shopGstin || !g.gstRate ? `<div class="card" style="border-color:var(--pink-line);background:var(--pink-soft);margin-top:12px"><b>${!g.shopGstin ? 'Add your GSTIN' : 'Bills are going out without GST'}</b><p class="mono" style="font-size:13px;margin:6px 0 0">${!g.shopGstin ? 'Enter the shop GSTIN' : 'Set the GST rate (usually 18% for laundry)'} in <a href="#/settings">Settings</a> so every bill is a proper tax invoice.</p></div>` : ''}
+    <div class="tiles" style="margin-top:12px">
+      <div class="tile"><div class="k">GST collected</div><div class="v">${rupees(g.out.cgstPaise + g.out.sgstPaise)}</div><div class="s">on ${rupees(g.out.taxablePaise)} of sales</div></div>
+      <div class="tile"><div class="k">GST credit (ITC)</div><div class="v">${rupees(g.in.cgstPaise + g.in.sgstPaise + g.in.igstPaise)}</div><div class="s">${g.itc.length} supplier bill${g.itc.length === 1 ? '' : 's'}</div></div>
+      <div class="tile accent"><div class="k">To pay (estimate)</div><div class="v">${rupees(g.pay.cgstPaise + g.pay.sgstPaise + g.pay.igstPaise)}</div><div class="s">CGST ${rupees(g.pay.cgstPaise)} · SGST ${rupees(g.pay.sgstPaise)}</div></div>
+    </div>
+    <a class="btn black block" href="/api/books/gst.csv?month=${month}" style="margin-top:12px">Download GST working for ${month} (Excel CSV)</a>
+    <h2>GSTR-1 · B2B invoices · ${g.b2b.length}</h2>
+    <div class="card">${g.b2b.length ? `<table class="tbl"><tr><th>Customer</th><th class="r">Bill</th><th class="r">Taxable</th><th class="r">CGST</th><th class="r">SGST</th></tr>${g.b2b.map((x) => tr([`${esc(x.name)}<br><small class="muted">${esc(x.gstin)}</small>`, esc(x.invoiceNo), rupees(x.taxablePaise), rupees(x.cgstPaise), rupees(x.sgstPaise)])).join('')}</table>` : none('No bills to GST-registered customers.')}</div>
+    <h2>GSTR-1 · B2C (small)</h2>
+    <div class="card">${g.b2cs.length ? `<table class="tbl"><tr><th>Rate</th><th class="r">Bills</th><th class="r">Taxable</th><th class="r">CGST</th><th class="r">SGST</th></tr>${g.b2cs.map((x) => tr([`${x.rate}%`, x.count, rupees(x.taxablePaise), rupees(x.cgstPaise), rupees(x.sgstPaise)])).join('')}</table>` : none('No GST bills this month.')}</div>
+    <h2>SAC summary and documents</h2>
+    <div class="card">${g.hsn.map((x) => `<div class="kv"><span>SAC ${esc(x.sac)} · ${x.rate}% · ${x.count} bills</span><span class="mono">${rupees(x.taxablePaise)} + ${rupees(x.cgstPaise + x.sgstPaise)}</span></div>`).join('') || none('Nothing to report.')}
+      ${g.docs ? `<div class="kv"><span>Bill numbers used</span><span class="mono">${esc(g.docs.from)} to ${esc(g.docs.to)} · ${g.docs.total} (${g.docs.cancelled} cancelled)</span></div>` : ''}
+      ${g.nonGstCount ? `<p class="mono muted" style="font-size:12px;margin:8px 0 0">${g.nonGstCount} bills worth ${rupees(g.nonGstPaise)} had no GST and are left out.</p>` : ''}</div>
+    <h2>Input tax credit · ${g.itc.length}</h2>
+    <div class="card">${g.itc.length ? `<table class="tbl"><tr><th>Supplier</th><th class="r">Bill</th><th class="r">Taxable</th><th class="r">GST</th></tr>${g.itc.map((x) => tr([`${esc(x.name)}<br><small class="muted">${esc(x.gstin)}</small>`, esc(x.billNo), rupees(x.taxablePaise), rupees(x.cgstPaise + x.sgstPaise + x.igstPaise)])).join('')}</table>` : none('No purchase bills with GST credit this month.')}
+      <p class="mono muted" style="font-size:12px;margin:8px 0 0">Your CA checks these against GSTR-2B before claiming. "To pay" is an estimate; the CA files the return.</p></div>`;
+  $('#gm').onchange = (e) => { state.gMonth = e.target.value; books('gst'); };
+}
+
+async function booksTally() {
+  const p = state.bPeriod || 'last';
+  const [from, to] = periodFor(p);
+  const [pre, log] = await Promise.all([api(`/api/books/tally.xml?from=${from}&to=${to}&preview=1`), api('/api/books/tally-log')]);
+  const q = `from=${from}&to=${to}`;
+  $('#bbody').innerHTML = `
+    <div class="card">${periodPicker('tp', p)}</div>
+    <div class="card" style="margin-top:12px">
+      <div class="kv"><span><b>${pre.total} vouchers</b> · ${fmtDate(from)} to ${fmtDate(to)}</span><span></span></div>
+      <p class="mono" style="font-size:13px;margin:4px 0 0">${Object.entries(pre.count).map(([k, n]) => `${n} ${k}`).join(' · ') || 'Nothing in this period.'}</p>
+      ${pre.overlaps.length ? `<p class="mono" style="font-size:13px;margin:10px 0 0;color:var(--warn)">Already exported: ${pre.overlaps.map((x) => `${fmtDate(x.from)} to ${fmtDate(x.to)}`).join(', ')}. Importing the same days again creates duplicates in Tally.</p>` : ''}
+      <a class="btn black block" id="txv" href="/api/books/tally.xml?${q}" style="margin-top:12px">Download vouchers for Tally (XML)</a>
+      <a class="btn ghost block" href="/api/books/tally.xml?${q}&what=masters" style="margin-top:8px">Download ledgers (first time, or after adding suppliers)</a>
+    </div>
+    <h2>How your CA imports it</h2>
+    <div class="card"><ol style="margin:0;padding-left:20px;line-height:1.7;font-size:14px">
+      <li>First time only: in TallyPrime, open the company and use <b>Import › Masters</b> with the ledgers file.</li>
+      <li>Then <b>Import › Transactions</b> with the vouchers file. Tally shows how many vouchers came in.</li>
+      <li>Do it once a month for the month just finished. Bills, receipts, expenses, supplier payments and cash deposits all come in.</li>
+      <li>Ledger names can be changed to match the CA's company in <a href="#/books/setup">Setup</a>. Try the first import on a copy of the company.</li>
+    </ol></div>
+    <h2>Past exports</h2>
+    <div class="card">${log.map((x) => `<div class="kv"><span>${fmtDate(x.from)} to ${fmtDate(x.to)} · ${x.vouchers} vouchers · ${esc(x.by?.name || '')}</span><span class="mono">${fmtTime(x.at)}</span></div>`).join('') || none('Not exported yet.')}</div>`;
+  wirePeriod('tp', () => books('tally'));
+  $('#txv').onclick = () => setTimeout(() => books('tally'), 1500);
+}
+
+async function booksStaff() {
+  const rows = await api('/api/staff-money');
+  $('#bbody').innerHTML = `
+    <p class="mono muted" style="font-size:13px;margin:0 0 10px">Pay salaries and give advances from <a href="#/expenses">Expenses</a> (choose "Salary & wages" or "Staff advance"). When paying salary you can recover part of an advance.</p>
+    <div class="list">${rows.map((r) => `
+      <div class="o"><div class="l1"><span><b>${esc(r.name)}</b></span><span class="mono">${r.balancePaise ? `<b style="color:var(--warn)">${rupees(r.balancePaise)} advance</b>` : 'No advance'}</span></div>
+      <div class="l2"><span>Salary paid ${rupees(r.salaryPaise)}${r.lastSalary ? ` · last ${fmtDate(r.lastSalary)}` : ''}</span><span>Advances ${rupees(r.advancePaise)} · back ${rupees(r.recoveredPaise)}</span></div></div>`).join('') || '<p class="empty">No salaries or advances recorded yet.</p>'}</div>`;
+}
+
+async function booksSetup() {
+  const s = await api('/api/books/settings');
+  state.bState = s.state;
+  $('#bbody').innerHTML = `
+    <form class="card" id="bsf">
+      <p class="mono muted" style="font-size:13px;margin:0 0 12px">Pick the day you start keeping books here (for example 1 April, or the 1st of next month) and enter the money you had that morning.</p>
+      <div class="row"><div><label for="bsd">Books start on</label><input id="bsd" type="date" value="${esc(s.startDate)}"></div><div><label for="bbn">Bank account name</label><input id="bbn" type="text" maxlength="60" placeholder="e.g. IOB Current A/c" value="${esc(s.bankName)}"></div></div>
+      <div class="row" style="margin-top:12px"><div><label for="boc">Cash in drawer that day ₹</label><input id="boc" type="text" inputmode="decimal" value="${amountInput(s.openingCashPaise)}"></div><div><label for="bob">Bank balance that day ₹</label><input id="bob" type="text" inputmode="decimal" value="${amountInput(s.openingBankPaise)}"></div></div>
+      <div class="row" style="margin-top:12px"><div><label for="bsac">SAC code</label><input id="bsac" type="text" maxlength="8" value="${esc(s.sac)}"></div><div><label for="bst">State</label><input id="bst" type="text" maxlength="40" value="${esc(s.state)}"></div></div>
+      <div class="field" style="margin-top:12px"><label for="btc">Company name in Tally <span class="muted">(exactly as your CA has it)</span></label><input id="btc" type="text" maxlength="80" value="${esc(s.tallyCompany)}"></div>
+      <label>Customers in Tally</label>${seg('bcm', [['single', 'One "Laundry Customers" ledger'], ['each', 'A ledger per customer']], s.customerMode)}
+      <p class="mono muted" style="font-size:12px;margin:6px 0 0">GST-registered customers always get their own ledger with their GSTIN.</p>
+      <details style="margin-top:14px"><summary><b>Tally ledger names</b> <span class="muted">(change them to match your CA's names)</span></summary>
+        <table class="tbl" style="margin-top:10px"><tr><th>Used for</th><th>Tally group</th><th>Ledger name</th></tr>
+        ${s.ledgers.map((l) => `<tr><td>${esc(l.label)}</td><td class="muted">${esc(l.group)}</td><td><input type="text" maxlength="60" data-led="${l.key}" value="${esc(l.value)}"></td></tr>`).join('')}</table></details>
+      <button class="btn primary block" style="margin-top:14px">Save setup</button>
+    </form>`;
+  let mode = s.customerMode;
+  segOn('bcm', (v) => { mode = v; });
+  $('#bsf').onsubmit = (e) => {
+    e.preventDefault();
+    act(async () => {
+      const ledgers = Object.fromEntries($$('[data-led]').map((i) => [i.dataset.led, i.value]));
+      await api('/api/books/settings', { method: 'PATCH', body: { startDate: $('#bsd').value, bankName: $('#bbn').value, openingCash: $('#boc').value, openingBank: $('#bob').value, sac: $('#bsac').value, state: $('#bst').value, tallyCompany: $('#btc').value, customerMode: mode, ledgers } });
+      toast('Saved');
+    });
+  };
 }
 
 // ---------- start ----------

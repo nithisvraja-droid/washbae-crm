@@ -33,7 +33,19 @@ const settingsSchema = new Schema(
     autoWhatsApp: { type: Boolean, default: true }, // send automatic messages when the WhatsApp API is set up
     alertPhones: { type: [String], default: [] }, // shop numbers that get a WhatsApp alert for every booking, order and online payment
     secret: { type: String, select: false }, // signs login cookies; made once, kept in the database
-    keys: { type: Schema.Types.Mixed, select: false, default: {} }, // WhatsApp / Razorpay / MSG91 keys the owner saved in the app; never sent to browsers
+    keys: { type: Schema.Types.Mixed, select: false, default: {} },
+    // Accounts: where the books start, opening balances, SAC code and the Tally ledger names the CA uses.
+    books: {
+      startDate: { type: String, default: '' }, // YYYY-MM-DD; movements before this are ignored
+      openingCashPaise: { type: Number, default: 0 },
+      openingBankPaise: { type: Number, default: 0 },
+      bankName: { type: String, default: '' },
+      sac: { type: String, default: '9997' },
+      state: { type: String, default: 'Tamil Nadu' },
+      tallyCompany: { type: String, default: '' },
+      customerMode: { type: String, enum: ['single', 'each'], default: 'single' },
+      ledgers: { type: Schema.Types.Mixed, default: {} },
+    }, // WhatsApp / Razorpay / MSG91 keys the owner saved in the app; never sent to browsers
   },
   { timestamps: true }
 );
@@ -89,6 +101,7 @@ const orderSchema = new Schema(
     cgstPaise: { type: Number, default: 0 },
     sgstPaise: { type: Number, default: 0 },
     gstin: String, // the shop's GSTIN at the time of billing
+    customerGstin: String, // business customers: their GSTIN, for B2B invoices in GSTR-1
     totalPaise: { type: Number, required: true },
     paidPaise: { type: Number, default: 0 },
     balancePaise: { type: Number, required: true },
@@ -163,6 +176,83 @@ otpSchema.index({ phone: 1, createdAt: -1 });
 const noticeSchema = new Schema({ kind: String, phone: String, ref: String, ok: Boolean, error: String, at: { type: Date, default: Date.now } });
 noticeSchema.index({ at: 1 }, { expireAfterSeconds: 90 * 86400 });
 
+// ---------- accounts ----------
+const moneyOut = new Schema(
+  { amountPaise: Number, mode: { type: String, enum: ['cash', 'upi', 'bank', 'card'] }, ref: String, at: { type: Date, default: Date.now }, by: who },
+  { _id: false }
+);
+const voidSchema = new Schema({ at: Date, by: who, reason: String }, { _id: false });
+
+const supplierSchema = new Schema(
+  { name: { type: String, required: true, trim: true }, phone: String, gstin: String, interState: { type: Boolean, default: false }, active: { type: Boolean, default: true } },
+  { timestamps: true }
+);
+
+// One expense or purchase bill. Never edited: a mistake is voided (with a reason) and entered again, so the books keep a trail.
+const expenseSchema = new Schema(
+  {
+    no: { type: String, required: true, unique: true }, // E-0001
+    date: { type: Date, required: true }, // bill date
+    category: { type: String, required: true },
+    description: String,
+    supplier: { id: { type: Schema.Types.ObjectId, ref: 'Supplier' }, name: String, gstin: String },
+    billNo: String,
+    interState: { type: Boolean, default: false },
+    gstRate: { type: Number, default: 0 },
+    itc: { type: Boolean, default: false }, // GST on this bill can be claimed back
+    taxablePaise: Number, cgstPaise: Number, sgstPaise: Number, igstPaise: Number,
+    totalPaise: { type: Number, required: true },
+    paidPaise: { type: Number, default: 0 },
+    advanceRecoveredPaise: { type: Number, default: 0 }, // salary: part settled from the staff member's advance
+    balancePaise: { type: Number, default: 0 },
+    payments: [moneyOut],
+    staff: { id: { type: Schema.Types.ObjectId, ref: 'User' }, name: String },
+    stock: { id: { type: Schema.Types.ObjectId, ref: 'StockItem' }, name: String, qty: Number, unit: String },
+    voided: voidSchema,
+    by: who,
+  },
+  { timestamps: true }
+);
+expenseSchema.index({ date: -1 });
+expenseSchema.index({ 'payments.at': 1 });
+expenseSchema.index({ 'supplier.id': 1, balancePaise: 1 });
+expenseSchema.index({ 'staff.id': 1, category: 1 });
+
+// Money moving without a bill: cash to bank, owner's money in/out, other income, cash count differences.
+const cashEntrySchema = new Schema(
+  {
+    no: { type: String, required: true, unique: true }, // C-0001
+    type: { type: String, enum: ['deposit', 'withdraw', 'capital', 'drawings', 'income', 'adjust'], required: true },
+    account: { type: String, enum: ['cash', 'bank'], default: 'cash' },
+    amountPaise: { type: Number, required: true }, // adjust: + excess, - shortage
+    note: String,
+    at: { type: Date, default: Date.now },
+    voided: voidSchema,
+    by: who,
+  },
+  { timestamps: true }
+);
+cashEntrySchema.index({ at: 1 });
+
+// End-of-day cash count.
+const cashCloseSchema = new Schema(
+  { day: { type: String, required: true, unique: true }, expectedPaise: Number, countedPaise: Number, differencePaise: Number, note: String, by: who },
+  { timestamps: true }
+);
+
+const stockItemSchema = new Schema(
+  { name: { type: String, required: true, trim: true }, unit: { type: String, default: 'kg' }, qty: { type: Number, default: 0 }, reorderAt: { type: Number, default: 0 }, active: { type: Boolean, default: true } },
+  { timestamps: true }
+);
+const stockMoveSchema = new Schema(
+  { item: { id: { type: Schema.Types.ObjectId, ref: 'StockItem' }, name: String, unit: String }, qty: Number, kind: { type: String, enum: ['in', 'use', 'adjust'] }, ref: String, note: String, at: { type: Date, default: Date.now }, by: who },
+  { timestamps: true }
+);
+stockMoveSchema.index({ 'item.id': 1, at: -1 });
+
+// Every Tally export, so the owner can see what the CA already has.
+const tallyExportSchema = new Schema({ from: String, to: String, vouchers: Number, by: who, at: { type: Date, default: Date.now } });
+
 const counterSchema = new Schema({ _id: String, seq: { type: Number, default: 0 } });
 
 export const User = model('User', userSchema);
@@ -174,6 +264,13 @@ export const Job = model('Job', jobSchema);
 export const Customer = model('Customer', customerSchema);
 export const Otp = model('Otp', otpSchema);
 export const Notice = model('Notice', noticeSchema);
+export const Supplier = model('Supplier', supplierSchema);
+export const Expense = model('Expense', expenseSchema);
+export const CashEntry = model('CashEntry', cashEntrySchema);
+export const CashClose = model('CashClose', cashCloseSchema);
+export const StockItem = model('StockItem', stockItemSchema);
+export const StockMove = model('StockMove', stockMoveSchema);
+export const TallyExport = model('TallyExport', tallyExportSchema);
 
 // Atomic counters: two bills or receipts at the same moment never share a number.
 async function next(name) {
@@ -186,6 +283,12 @@ export async function nextOrderNo() {
 }
 export async function nextJobNo() {
   return `J-${String(await next('job')).padStart(4, '0')}`;
+}
+export async function nextExpenseNo() {
+  return `E-${String(await next('expense')).padStart(4, '0')}`;
+}
+export async function nextCashNo() {
+  return `C-${String(await next('cash')).padStart(4, '0')}`;
 }
 export async function nextReceiptNo() {
   return `R-${String(await next('receipt')).padStart(4, '0')}`;

@@ -17,6 +17,8 @@ import {
   csvRow, paiseToAmount,
 } from './bill.js';
 import { writeInvoicePdf } from './pdf.js';
+import { mountBooks } from './books.js';
+import { gstin as checkGstin } from './accounts.js';
 import {
   config as integrations, otpEnabled, sendWhatsApp, sendOtp, createPaymentLink, fetchPaymentLink, verifyLinkCallback, verifyWebhook,
   setStoredKeys, keySource, KEY_NAMES, SECRET_KEYS, templateStatus, createTemplates, sendTestWhatsApp, testRazorpay,
@@ -369,7 +371,7 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
   const paidPaise = payments.reduce((n, p) => n + p.amountPaise, 0);
   const { seq, orderNo } = await nextOrderNo();
   const order = await Order.create({
-    orderNo, seq, customerName, customerPhone, items, ...t, gstin: t.gstPaise > 0 ? s.gstin : '',
+    orderNo, seq, customerName, customerPhone, customerGstin: checkGstin(b.customerGstin, 'Customer GSTIN') || undefined, items, ...t, gstin: t.gstPaise > 0 ? s.gstin : '',
     paidPaise, balancePaise: t.totalPaise - paidPaise, payments,
     status: 'received', stage: 'received', history: [{ status: 'received', by: me(req) }],
     address: text(b.address || job?.address, 200, 'address'),
@@ -1035,6 +1037,7 @@ app.post('/api/razorpay/webhook', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, resetShop: () => { shopCache = null; } });
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 // ---------- public bill + live tracking page (the WhatsApp link) ----------
@@ -1122,6 +1125,7 @@ app.get('/b/:token', wrap(async (req, res) => {
     + (req.query.payerr ? '<p class="cancel" id="pay">Online payment is not available right now. Please pay by UPI or at the shop.</p>' : '') + online + upi;
   const gst = o.gstPaise > 0 ? `<div class="line"><span>Taxable</span><span>${rupees(o.taxablePaise)}</span></div>
     <div class="line"><span>CGST ${o.gstRate / 2}% + SGST ${o.gstRate / 2}%</span><span>${rupees(o.gstPaise)}</span></div>` : '';
+  const custGst = o.customerGstin ? `<div class="line"><span>Customer GSTIN</span><span>${e(o.customerGstin)}</span></div>` : '';
   const disc = o.discountPaise > 0 ? `<div class="line"><span>Discount</span><span>− ${rupees(o.discountPaise)}</span></div>` : '';
   const live = o.status !== 'delivered' && o.status !== 'cancelled';
   const stars = (n) => '★'.repeat(n) + '☆'.repeat(5 - n);
@@ -1136,7 +1140,7 @@ app.get('/b/:token', wrap(async (req, res) => {
     <p class="mono small">${e(o.customerName)} · ${formatDate(o.createdAt)}<br>Ready by ${formatDate(o.dueDate)}</p>
     ${track}${rate}
     <table>${rows}</table>${notes}
-    ${disc}${gst}
+    ${disc}${gst}${custGst}
     <div class="tot"><span>Total</span><b>${rupees(o.totalPaise)}</b></div>
     <div class="line"><span>Paid</span><span>${rupees(o.paidPaise)}</span></div>
     <div class="line bal"><span>Balance</span><span>${rupees(o.balancePaise)}</span></div>
@@ -1247,6 +1251,7 @@ mongoose.set('strictQuery', true);
 mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 15000, dbName: process.env.DB_NAME || undefined })
   .then(async () => {
     await Promise.all([Order.init(), Price.init(), User.init(), Job.init()]);
+    await Promise.all(['Expense', 'CashEntry', 'CashClose'].map((m) => mongoose.model(m).init()));
     await shop();
     await ensureBuiltIns();
     await loadKeys();
