@@ -879,9 +879,9 @@ async function dashboard() {
     </section>
 
     <section class="panel">
-      <div class="phd"><h2>Order pipeline</h2><a href="#/facility">Open facility board</a></div>
-      <div class="pipe">${pipe.map((p) => `<a class="st ${p.k === 'ready' ? 'end' : ''} ${p.n ? '' : 'zero'}" href="${p.k === 'ready' ? '#/racks' : '#/facility'}" style="--w:${0.25 + 0.75 * (p.n / pipeMax)}">
-        <b>${p.n}</b><span>${p.t}</span></a>`).join('')}</div>
+      <div class="phd"><h2>Where the clothes are</h2><a href="#/facility">Open facility board</a></div>
+      <div class="flow">${pipe.map((p) => `<a class="fs ${p.n ? 'has' : ''} ${p.k === 'ready' ? 'end' : ''}" href="${p.k === 'ready' ? '#/racks' : '#/facility'}">
+        <b>${p.n}</b><i aria-hidden="true"></i><span>${p.t}</span></a>`).join('')}</div>
     </section>
 
     <div class="dgrid">
