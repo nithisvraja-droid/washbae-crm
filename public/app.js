@@ -143,7 +143,7 @@ function shell() {
   const phoneKeys = menu.filter((m) => Array.isArray(m) && m[2] !== 'x').map((m) => m[0]);
   const phoneCur = phoneKeys.includes(cur) ? cur : 'more';
   const initials = $('#role').dataset.initials;
-  $('#nav').innerHTML = `<a class="sbrand" href="#/${isOwner() ? 'dashboard' : 'new'}"><img src="${logoSrc() === '/brand/washbae-wordmark.png' ? '/brand/washbae-wordmark-light.png' : logoSrc() || '/brand/washbae-wordmark-light.png'}" alt="${esc(state.shop.shopName || 'Washbae')}"></a>
+  $('#nav').innerHTML = `<a class="sbrand" href="#/${isOwner() ? 'dashboard' : 'new'}"><img src="${logoSrc() || '/brand/washbae-wordmark.png'}" alt="${esc(state.shop.shopName || 'Washbae')}"></a>
     <div class="sshop"><b>${esc(state.shop.shopName || 'Washbae')}</b><span>${esc((state.shop.address || '').split(',').slice(-3, -1).join(',').trim() || 'Laundry & dry clean')}</span></div>`
     + menu.map((m) => {
       if (typeof m === 'string') return `<div class="sect">${m.slice(1)}</div>`;
@@ -153,8 +153,6 @@ function shell() {
     }).join('')
     + `<div class="sfoot"><span class="av">${esc(initials)}</span><span><b>${esc(state.user.name)}</b><small>${isOwner() ? 'Owner' : 'Staff'}${state.user.twoStep ? ' · 2-step on' : ''}</small></span></div>`;
   $('#bell').classList.toggle('hidden', !isOwner());
-  const tb = $('#top .brand img');
-  if (tb && /washbae-wordmark/.test(tb.getAttribute('src') || '')) tb.src = '/brand/washbae-wordmark-light.png';
   $('#today').textContent = new Date().toLocaleDateString('en-IN', { ...IST, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
   if (isOwner() && !state.bellAt || Date.now() - (state.bellAt || 0) > 120000) {
     state.bellAt = Date.now();
@@ -264,7 +262,7 @@ async function newBill(arg) {
     <div class="phead"><div><h1>New bill</h1><p class="kicker">${job ? `Pickup ${esc(job.jobNo)} · billing at the door` : `Counter billing · ${fmtDate(Date.now())}`}</p></div></div>
     <div class="pos"><div class="pos-main">
     <div class="card"><div class="ctitle">Customer</div>
-      <div class="field"><label for="cphone">Mobile number</label><input id="cphone" type="tel" inputmode="numeric" maxlength="14" placeholder="98429 27474" value="${esc(d.phone)}"></div>
+      <div class="field"><label for="cphone">Mobile number</label><input id="cphone" type="tel" inputmode="numeric" maxlength="14" placeholder="10-digit mobile number" value="${esc(d.phone)}"></div>
       <div class="field" style="margin:0"><label for="cname">Customer name</label><input id="cname" type="text" autocomplete="off" maxlength="60" value="${esc(d.name)}"></div>
       ${state.shop.gstRate > 0 ? `<div class="field" style="margin:12px 0 0"><label for="cgstin">Customer GSTIN <span class="muted">(business customers only)</span></label><input id="cgstin" type="text" maxlength="15" autocapitalize="characters" placeholder="33ABCDE1234F1Z5" value="${esc(d.gstin || '')}"></div>` : ''}
       <p class="mono muted" id="known" style="font-size:12px;margin:8px 0 0"></p>
@@ -851,7 +849,7 @@ async function dashboard() {
   const short = (p) => (p >= 100000 ? `₹${(p / 100000).toFixed(p >= 1000000 ? 0 : 1)}k` : `₹${Math.round(p / 100)}`);
   const chart = `<svg class="rev" viewBox="0 0 ${W} ${H}" role="img" aria-label="Billed per day for the last 7 days">
     ${series.map((s, i) => `<g><title>${fmtDate(s.day)}: ${rupees(s.paise)}, ${s.count} bill${s.count === 1 ? '' : 's'}</title>
-      <rect x="${x(i)}" y="${y(s.paise)}" width="${bw}" height="${Math.max(2, H - padB - y(s.paise))}" rx="3" class="${i === 6 ? 'today' : ''}"/>
+      <rect x="${x(i)}" y="${y(s.paise)}" width="${bw}" height="${Math.max(2, H - padB - y(s.paise))}" rx="5" class="${i === 6 ? 'today' : ''}"/>
       <text x="${x(i) + bw / 2}" y="${y(s.paise) - 7}" class="val">${s.paise ? short(s.paise) : ''}</text>
       <text x="${x(i) + bw / 2}" y="${H - 8}" class="day">${i === 6 ? 'Today' : new Date(s.day + 'T12:00:00Z').toLocaleDateString('en-IN', { weekday: 'short' })}</text></g>`).join('')}
     ${avg ? `<line x1="${padL}" x2="${W - padL}" y1="${y(avg)}" y2="${y(avg)}" class="avg"/>` : ''}
