@@ -17,4 +17,5 @@
     xmlns:aapt="http://schemas.android.com/aapt">
     <background android:drawable="@mipmap/ic_maskable" />
     <foreground android:drawable="@android:color/transparent" />
+    <monochrome android:drawable="@mipmap/ic_monochrome" />
 </adaptive-icon>
