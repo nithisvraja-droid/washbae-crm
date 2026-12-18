@@ -58,3 +58,9 @@ td small { color: var(--muted); font-size: 12px; }
 .rate .btn { width: 100%; margin-top: 10px; font: inherit; font-weight: 600; cursor: pointer; }
 .okmsg { background: #ecfdf3; color: var(--ok); border-radius: 10px; padding: 12px 14px; font-size: 13px; margin-top: 18px; }
 .center { text-align: center; margin: 6px 0 0 !important; }
+.legal { line-height: 1.6; font-size: 14px; color: #334155; }
+.legal h3 { font-size: 15px; color: var(--ink); margin: 18px 0 4px; }
+.legal ul, .legal ol { padding-left: 20px; margin: 6px 0; }
+.legal li { margin: 4px 0; }
+.legal a, .foot a { color: var(--pink-ink, #be185d); }
+.btn.danger { background: #fff; color: #b91c1c; border-color: #fecaca; box-shadow: none; }

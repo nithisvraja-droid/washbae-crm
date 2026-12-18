@@ -1,0 +1,60 @@
+{
+  "packageId": "com.washbae.app",
+  "host": "washbae.onrender.com",
+  "name": "Washbae",
+  "launcherName": "Washbae",
+  "display": "standalone",
+  "themeColor": "#FFFFFF",
+  "themeColorDark": "#0B1220",
+  "navigationColor": "#FFFFFF",
+  "navigationColorDark": "#0B1220",
+  "navigationDividerColor": "#E5E7EB",
+  "navigationDividerColorDark": "#1F2937",
+  "backgroundColor": "#FFFFFF",
+  "enableNotifications": false,
+  "startUrl": "/app",
+  "iconUrl": "https://washbae.onrender.com/icon-512.png",
+  "maskableIconUrl": "https://washbae.onrender.com/icon-512.png",
+  
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./upload.keystore",
+    "alias": "upload"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [
+    {
+      "name": "Book a pickup",
+      "shortName": "Book pickup",
+      "url": "/book",
+      "chosenIconUrl": "https://washbae.onrender.com/icon-512.png",
+      "chosenMaskableIconUrl": "https://washbae.onrender.com/icon-512.png"
+    },
+    {
+      "name": "My orders",
+      "shortName": "My orders",
+      "url": "/my",
+      "chosenIconUrl": "https://washbae.onrender.com/icon-512.png",
+      "chosenMaskableIconUrl": "https://washbae.onrender.com/icon-512.png"
+    }
+  ],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://washbae.onrender.com/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://washbae.onrender.com/",
+  "minSdkVersion": 24,
+  "orientation": "portrait",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "displayOverride": [],
+  "appVersion": "1.0.0"
+}

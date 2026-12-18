@@ -7,6 +7,7 @@ import QRCode from 'qrcode';
 import { createHmac, randomBytes, randomInt, timingSafeEqual, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import {
   User, Settings, Order, Price, Job, Customer, Otp, Notice, STAGES, nextOrderNo, nextReceiptNo, nextJobNo, getSettings, seedPrices,
 } from './models.js';
@@ -1144,10 +1145,87 @@ app.get('/b/:token', wrap(async (req, res) => {
     <p class="mono small foot">${e(s.shopName)}${s.address ? ' · ' + e(s.address) : ''}${s.phone ? ' · ' + e(s.phone) : ''}${o.gstin ? '<br>GSTIN ' + e(o.gstin) : ''}<br>${e(s.billFooter || '')}${live ? '<br>This page updates by itself.' : ''}</p>`, live));
 }));
 
-function page(s, title, body, refresh = false) {
+// ---------- Android app (Play Store) support ----------
+// The Play Store app is a Trusted Web Activity: it opens this site full screen once Android has
+// checked this file. Fingerprints: the upload key (written by the build) plus Google Play's
+// app-signing key (ANDROID_SHA256 on Render, comma separated; copied from Play Console).
+const APP_ID = process.env.ANDROID_PACKAGE || 'com.washbae.app';
+let builtPrints = [];
+try { builtPrints = JSON.parse(readFileSync(new URL('./assetlinks.json', import.meta.url), 'utf8')).fingerprints || []; } catch { /* none yet */ }
+app.get('/.well-known/assetlinks.json', (req, res) => {
+  const prints = [...new Set([...builtPrints, ...String(process.env.ANDROID_SHA256 || '').split(',')]
+    .map((f) => f.trim().toUpperCase()).filter((f) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(f)))];
+  res.set('Cache-Control', 'public, max-age=300').json([{
+    relation: ['delegate_permission/common.handle_all_urls'],
+    target: { namespace: 'android_app', package_name: APP_ID, sha256_cert_fingerprints: prints },
+  }]);
+});
+// Where the app opens: straight back in if already logged in, otherwise a choice.
+app.get('/app', wrap(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (req.user) return res.redirect(req.user.role === 'owner' ? '/#/dashboard' : '/#/new');
+  if (req.customer) return res.redirect('/my');
+  const s = await shop();
+  res.type('html').send(page(s, 'Welcome', `<div class="head"><div class="small">Welcome to</div><h1>${escapeHtml(s.shopName)}</h1>
+    <div class="small">Laundry, dry cleaning and ironing${s.address ? ' · ' + escapeHtml(s.address) : ''}</div></div>
+    <a class="btn" href="/book">Book a free pickup</a>
+    <a class="btn ghost" href="/my">Track my orders &amp; pay</a>
+    <p class="mono small foot" style="margin-top:28px">Work at ${escapeHtml(s.shopName)}? <a href="/#/login">Staff login</a><br>
+    <a href="/privacy">Privacy policy</a> · <a href="/delete-account">Delete my account</a></p>`, false, 'Laundry app'));
+}));
+app.get('/privacy', wrap(async (req, res) => {
+  const s = await shop();
+  const e = escapeHtml;
+  const contact = [s.phone && `phone ${e(s.phone)}`, s.address && e(s.address)].filter(Boolean).join(' · ') || 'the shop counter';
+  res.type('html').send(page(s, 'Privacy policy', `<h1 style="margin:8px 0 4px">Privacy policy</h1><p class="mono small">Last updated 18 December 2026</p>
+  <div class="card legal">
+  <p>This policy covers the ${e(s.shopName)} app and website (washbae.onrender.com), run by ${e(s.shopName)}, a laundry business.</p>
+  <h3>What we collect</h3>
+  <ul><li><b>Customers:</b> your name, mobile number, pickup and delivery addresses, your orders (items, prices, notes about your clothes), payments, and any rating or comment you give.</li>
+  <li><b>Staff:</b> name, role and the bills and tasks they handle.</li>
+  <li><b>Technical:</b> a login cookie that keeps you signed in. We do not use advertising or tracking cookies and we do not collect location, contacts, photos or device identifiers.</li></ul>
+  <h3>Why we use it</h3>
+  <p>To bill and track your laundry, collect and deliver it, send you order updates and receipts, take payments, answer questions, and keep the accounts the law requires. Offers are only sent if you leave "Send me offers" switched on.</p>
+  <h3>Who we share it with</h3>
+  <ul><li>WhatsApp (Meta) and our SMS provider, to send you order messages and login codes.</li>
+  <li>Razorpay, when you choose to pay online. Card and UPI details are entered on Razorpay's page; we never see or store them.</li>
+  <li>Our hosting providers (Render and MongoDB Atlas), which store the data for us.</li></ul>
+  <p>We never sell your data or share it for advertising.</p>
+  <h3>Security and storage</h3>
+  <p>Data travels over encrypted HTTPS connections and is stored in a secured cloud database. Login codes expire in 10 minutes and are stored only in scrambled form.</p>
+  <h3>How long we keep it</h3>
+  <p>Your account details are kept until you delete your account. Bills and payment records are kept for as long as Indian tax and accounting law requires (usually 8 years), then deleted. Message logs are deleted after 90 days.</p>
+  <h3>Your choices</h3>
+  <p>You can see and change your details in the app under My details, switch off offers, and <a href="/delete-account">delete your account</a> at any time. You can also ask us to correct or delete your data.</p>
+  <h3>Children</h3><p>The app is meant for adults and is not directed at children.</p>
+  <h3>Contact</h3><p>${e(s.shopName)} · ${contact}</p>
+  <h3>Changes</h3><p>If this policy changes we will update this page and the date above.</p>
+  </div>`, false, 'Privacy'));
+}));
+app.get('/delete-account', wrap(async (req, res) => {
+  const s = await shop();
+  res.type('html').send(page(s, 'Delete your account', `<h1 style="margin:8px 0 4px">Delete your ${escapeHtml(s.shopName)} account</h1>
+  <div class="card legal">
+  <p>You can delete your customer account yourself in a minute:</p>
+  <ol><li>Open the ${escapeHtml(s.shopName)} app, or <a href="/my">log in here</a> with your mobile number.</li>
+  <li>Scroll to <b>My details</b> and tap <b>Delete my account</b>.</li><li>Confirm. You are logged out straight away.</li></ol>
+  <h3>What is deleted</h3><p>Your account, saved name and addresses, offer settings and any login codes.</p>
+  <h3>What is kept</h3><p>Bills and payment records for orders you already placed are kept for as long as tax and accounting law requires (usually 8 years), then deleted. They are not used for marketing.</p>
+  <p>Can't log in? Ask at the shop${s.phone ? ' or call ' + escapeHtml(s.phone) : ''} and we will delete it for you within 7 days.</p>
+  </div>`, false, 'Account'));
+}));
+app.post('/api/my/delete', needCustomer, wrap(async (req, res) => {
+  const phone = req.customer;
+  await Promise.all([Customer.deleteOne({ phone }), Otp.deleteMany({ phone })]);
+  // Open pickup requests are cancelled so nobody comes to the door.
+  await Job.updateMany({ customerPhone: phone, type: 'pickup', status: { $in: ['open', 'assigned'] } }, { $set: { status: 'cancelled' } });
+  res.clearCookie('wc', COOKIE).json({ ok: true });
+}));
+
+function page(s, title, body, refresh = false, label = 'Bill &amp; tracking') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=6"></head>
-<body><main class="bill"><div class="brand"><span>${escapeHtml(s.shopName)}</span><i>Bill &amp; tracking</i></div>${body}</main></body></html>`;
+${refresh ? '<meta http-equiv="refresh" content="30">' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=7"></head>
+<body><main class="bill"><div class="brand"><span>${escapeHtml(s.shopName)}</span><i>${label}</i></div>${body}</main></body></html>`;
 }
 
 // Code and pages are re-checked on every load (cheap 304s), so phones always get the newest version; fonts and icons are cached.

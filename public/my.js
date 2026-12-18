@@ -138,6 +138,10 @@ async function account() {
       <label class="mini" style="margin:14px 0"><input type="checkbox" id="promos" ${p.promos ? 'checked' : ''}> Send me offers on WhatsApp</label>
       <button class="btn black block">Save details</button>
     </form>
+    <div class="card" style="margin-top:12px">
+      <p class="mono muted" style="margin:0 0 10px;font-size:13px">Delete your account, saved addresses and offer settings. Past bills stay with the shop for tax records. <a href="/privacy">Privacy policy</a></p>
+      <button class="btn block" id="delacct" type="button" style="background:#fff;color:#b91c1c;border:1px solid #fecaca">Delete my account</button>
+    </div>
     <div id="prices"></div>`;
 
   const sel = $('#bsel');
@@ -174,6 +178,10 @@ async function account() {
       toast('Saved');
       await account();
     } catch (x) { toast(x.message); }
+  };
+  $('#delacct').onclick = async () => {
+    if (!confirm('Delete your account? Your saved details are removed and open pickup requests are cancelled. This cannot be undone.')) return;
+    try { await api('/api/my/delete', { method: 'POST' }); toast('Your account was deleted'); login(); } catch (x) { toast(x.message); }
   };
   drawPrices();
 }

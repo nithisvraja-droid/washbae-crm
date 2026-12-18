@@ -1,0 +1,94 @@
+# Builds the Washbae Android app (Play Store .aab + installable .apk) on GitHub's servers.
+# Run it from GitHub > Actions > "Android app" > Run workflow, or it runs when android/ changes.
+#
+# One-time setup: add a repository secret named ANDROID_KEY_PASSWORD (Settings > Secrets and
+# variables > Actions). It protects the upload key. The first run creates the upload key
+# (android/upload-key.p12, password-protected) and the site's verification file, and commits both.
+name: Android app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the signing secret is set
+        run: |
+          if [ -z "$ANDROID_KEY_PASSWORD" ] || [ ${#ANDROID_KEY_PASSWORD} -lt 8 ]; then
+            echo "::error::Add a repository secret named ANDROID_KEY_PASSWORD (at least 8 characters) under Settings > Secrets and variables > Actions, then run this again."
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Create the upload key (first run only)
+        run: |
+          if [ ! -f android/upload-key.p12 ]; then
+            keytool -genkeypair -keystore android/upload-key.p12 -storetype PKCS12 -alias upload \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Washbae, O=Washbae, L=Erode, C=IN" \
+              -storepass "$ANDROID_KEY_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD"
+            echo "NEW_KEY=1" >> "$GITHUB_ENV"
+          fi
+          FP=$(keytool -list -v -keystore android/upload-key.p12 -storetype PKCS12 -alias upload -storepass "$ANDROID_KEY_PASSWORD" | awk '/SHA256:/{print $2; exit}')
+          echo "UPLOAD_SHA256=$FP" >> "$GITHUB_ENV"
+          printf '{\n  "note": "SHA-256 of the Android upload key, written by the Android app build. Play'"'"'s app-signing key goes in ANDROID_SHA256 on Render.",\n  "fingerprints": ["%s"]\n}\n' "$FP" > server/assetlinks.json
+
+      - name: Save the new key and verification file to the repo
+        if: env.NEW_KEY == '1'
+        run: |
+          git config user.name "washbae-build"
+          git config user.email "actions@users.noreply.github.com"
+          git add android/upload-key.p12 server/assetlinks.json
+          git commit -m "Android: add upload key and site verification fingerprint"
+          git push
+
+      - name: Build the app
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ github.workspace }}/android/upload-key.p12
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon bundleRelease assembleRelease
+
+      - name: Name the files
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/bundle/release/app-release.aab "out/Washbae-v${VERSION_CODE}-playstore.aab"
+          cp android/app/build/outputs/apk/release/app-release.apk "out/Washbae-v${VERSION_CODE}-install.apk"
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: washbae-android-v${{ github.run_number }}
+          path: out/
+          retention-days: 90
+
+      - name: Summary
+        run: |
+          {
+            echo "## Washbae Android app, version code ${VERSION_CODE}"
+            echo "- **Washbae-v${VERSION_CODE}-playstore.aab**: upload this to Play Console"
+            echo "- **Washbae-v${VERSION_CODE}-install.apk**: install directly on a phone to test"
+            echo ""
+            echo "Upload key SHA-256: \`${UPLOAD_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
