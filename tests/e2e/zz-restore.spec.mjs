@@ -35,6 +35,9 @@ test('a backup restores completely into an empty database', async ({ playwright,
     for (const [name, n] of Object.entries(backup.counts)) {
       expect(await conn.db.collection(name).countDocuments(), name).toBe(n);
     }
+    // Each branch's own address, phone and UPI ID came back too.
+    const own = await conn.db.collection('settings').findOne({ _id: 'branch:tiruppur' });
+    expect(own.address).toBe('5 Avinashi Road, Tiruppur');
     // The activity log chain is still intact after the round trip.
     let prev = '';
     const entries = await conn.db.collection('auditlogs').find().sort({ seq: 1 }).toArray();

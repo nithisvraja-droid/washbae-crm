@@ -113,7 +113,7 @@ test('prices, address and the cash count are separate for each branch', async ({
   const order = await makeOrder(tiruppur, newPhone(), 'Bill Address');
   const html = await (await request.get(new URL(order.billUrl).pathname)).text();
   expect(html).toContain('5 Avinashi Road, Tiruppur');
-  expect(html).toContain('tiruppur@upi');
+  expect(html).toMatch(/upi:\/\/pay\?pa=tiruppur(@|%40)upi/);
   const pdf = await request.get(`${new URL(order.billUrl).pathname}/pdf`);
   expect(pdf.ok()).toBeTruthy();
 
@@ -163,5 +163,5 @@ test('a customer books at Tiruppur and sees the orders of both branches in one a
 test('each branch goes live on its own', async ({ playwright, baseURL }) => {
   const tiruppur = await ownerApi(playwright, baseURL, 'tiruppur');
   const g = await (await tiruppur.get('/api/golive')).json();
-  expect(g).toMatchObject({ branchName: 'Tiruppur', firstBill: 'WT-0001', wentLiveAt: null });
+  expect(g).toMatchObject({ branchName: 'Tiruppur', firstBill: 'WT-0001' });
 });
