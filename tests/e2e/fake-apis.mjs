@@ -12,6 +12,9 @@ const KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || 'test_key_secret';
 const HOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || 'test_webhook_secret';
 
 const messages = [];
+const emails = [];
+const googleCodes = new Map();
+let googleUser = {};
 const links = new Map();
 const sentHooks = new Map(); // payment id -> raw webhook body, for replays
 const refunds = [];
@@ -46,6 +49,30 @@ http.createServer(async (req, res) => {
       return json(res, 200, { messages: [{ id: id('wamid') }] });
     }
     if (p.startsWith('/graph/')) return json(res, 200, { data: [] });
+
+    // ---- Brevo (email) ----
+    if (req.method === 'POST' && p === '/brevo/v3/smtp/email') {
+      const b = JSON.parse(await readBody(req));
+      if (!req.headers['api-key']) return json(res, 401, { message: 'Key not found' });
+      emails.push({ to: b.to[0].email, subject: b.subject, text: b.textContent, html: b.htmlContent, files: (b.attachment || []).map((a) => ({ name: a.name, head: Buffer.from(a.content, 'base64').subarray(0, 5).toString() })) });
+      return json(res, 201, { messageId: id('mail') });
+    }
+    if (p === '/_emails') return json(res, 200, emails.filter((m) => m.to === url.searchParams.get('to')));
+
+    // ---- Google sign-in: the person is whoever the test named with /_google?email=… ----
+    if (p === '/_google') { googleUser = Object.fromEntries(url.searchParams); return json(res, 200, { ok: true }); }
+    if (p === '/google/auth') {
+      const code = id('gcode');
+      googleCodes.set(code, { nonce: url.searchParams.get('nonce'), aud: url.searchParams.get('client_id'), ...googleUser });
+      res.writeHead(302, { Location: `${url.searchParams.get('redirect_uri')}?${new URLSearchParams({ code, state: url.searchParams.get('state') })}` });
+      return res.end();
+    }
+    if (p === '/google/token') {
+      const g = googleCodes.get(new URLSearchParams(await readBody(req)).get('code'));
+      if (!g) return json(res, 400, { error: 'invalid_grant' });
+      const claims = { iss: 'https://accounts.google.com', aud: g.aud, nonce: g.nonce, email: g.email, email_verified: g.verified !== 'no', name: g.name, exp: Math.floor(Date.now() / 1000) + 3600 };
+      return json(res, 200, { id_token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.x` });
+    }
 
     // ---- Razorpay ----
     if (req.method === 'POST' && p === '/razorpay/v1/payment_links') {

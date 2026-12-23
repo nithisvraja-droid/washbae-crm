@@ -9,14 +9,15 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 // Keys come from Render's environment first, then from what the owner saved in the app (More → Connect WhatsApp & payments).
 let stored = {};
 export const setStoredKeys = (k) => { stored = k || {}; };
-const env = (k) => String(process.env[k] || stored[k] || '').trim();
+export const env = (k) => String(process.env[k] || stored[k] || '').trim();
 export const keySource = (k) => (String(process.env[k] || '').trim() ? 'render' : String(stored[k] || '').trim() ? 'app' : null);
 // Automated tests (APP_ENV=test only) point both services at a local fake so a full run sends nothing real.
 const TEST = process.env.APP_ENV === 'test';
 const WA_BASE = TEST && process.env.FAKE_API_BASE ? `${process.env.FAKE_API_BASE}/graph` : 'https://graph.facebook.com';
 const RZP_BASE = TEST && process.env.FAKE_API_BASE ? `${process.env.FAKE_API_BASE}/razorpay/v1` : 'https://api.razorpay.com/v1';
-export const KEY_NAMES = ['WA_TOKEN', 'WA_PHONE_ID', 'WA_BUSINESS_ID', 'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET', 'MSG91_AUTH_KEY', 'MSG91_OTP_TEMPLATE_ID'];
-export const SECRET_KEYS = new Set(['WA_TOKEN', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET', 'MSG91_AUTH_KEY']);
+export const KEY_NAMES = ['WA_TOKEN', 'WA_PHONE_ID', 'WA_BUSINESS_ID', 'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET', 'MSG91_AUTH_KEY', 'MSG91_OTP_TEMPLATE_ID',
+  'BREVO_API_KEY', 'EMAIL_FROM', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'];
+export const SECRET_KEYS = new Set(['WA_TOKEN', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET', 'MSG91_AUTH_KEY', 'BREVO_API_KEY', 'GOOGLE_CLIENT_SECRET']);
 
 export const config = () => ({
   whatsapp: !!(env('WA_TOKEN') && env('WA_PHONE_ID')),
@@ -27,6 +28,8 @@ export const config = () => ({
   paymentsMode: /^rzp_test_/.test(env('RAZORPAY_KEY_ID')) ? 'test' : env('RAZORPAY_KEY_ID') ? 'live' : '',
   webhook: !!env('RAZORPAY_WEBHOOK_SECRET'),
   templatesManaged: !!(env('WA_TOKEN') && env('WA_BUSINESS_ID')),
+  email: !!(env('BREVO_API_KEY') && env('EMAIL_FROM')),
+  google: !!(env('GOOGLE_CLIENT_ID') && env('GOOGLE_CLIENT_SECRET')),
 });
 export const otpEnabled = () => config().whatsapp || config().sms;
 

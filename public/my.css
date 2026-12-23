@@ -12,3 +12,16 @@ details[open].card summary::after { content: ' −'; }
 .addr { display: grid; gap: 8px; }
 
 .langrow { display: flex; align-items: center; gap: 12px; }
+
+.gbtn { display: flex; align-items: center; justify-content: center; gap: 10px; background: #fff; color: #1f1f1f; border: 1px solid #747775; }
+.or { display: flex; align-items: center; gap: 12px; margin: 14px 0; color: var(--muted); font-size: 13px; }
+.or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.steps4 { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 0; margin: 14px 0 0; font-size: 12px; color: var(--muted); }
+.steps4 li { border-top: 4px solid var(--line); border-radius: 2px; padding-top: 6px; line-height: 1.35; overflow-wrap: anywhere; }
+.steps4 .past { border-color: var(--pink); color: inherit; }
+.steps4 .now { border-color: var(--pink); color: var(--ink); font-weight: 700; }
+.o .when { margin: 10px 0 0; font-size: 14px; font-weight: 600; }
+.o .what { margin: 6px 0 8px; font-size: 13.5px; color: var(--muted); }
+.o .acts { display: flex; gap: 14px; }
+.o .btn.sm { margin-top: 12px; }
+.home { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }

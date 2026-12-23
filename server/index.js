@@ -11,7 +11,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import {
   User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, PaymentEvent, AuditLog, Issue, ISSUE_TOPICS, nextIssueNo, STAGES, STATIONS, nextOrderNo, nextReceiptNo, nextRefundNo, nextJobNo, getSettings, seedPrices,
-  GarmentPhoto, PHOTO_MAX_PER_ORDER, PHOTO_MAX_BYTES, PHOTO_STORE_MAX,
+  Account, GarmentPhoto, PHOTO_MAX_PER_ORDER, PHOTO_MAX_BYTES, PHOTO_STORE_MAX,
 } from './models.js';
 import {
   InputError, expandRacks, normalizePhone, priceItems, computeTotals, dueDate, istDayRange, istDateRange, istYmd, rupees, formatDate,
@@ -29,6 +29,8 @@ import {
   config as integrations, otpEnabled, sendWhatsApp, sendOtp, createPaymentLink, fetchPaymentLink, createRefund, verifyLinkCallback, verifyWebhook,
   setStoredKeys, keySource, KEY_NAMES, SECRET_KEYS, templateStatus, createTemplates, sendTestWhatsApp, testRazorpay,
 } from './integrations.js';
+import { sendEmail, updateEmail, codeEmail, emailOn, googleOn, googleUrl, googleProfile, normalizeEmail } from './email.js';
+import { PassThrough } from 'node:stream';
 async function loadKeys() {
   setStoredKeys((await Settings.findById('shop').select('+keys').lean())?.keys || {});
 }
@@ -146,6 +148,12 @@ app.use(wrap(async (req, res, next) => {
   // Customer portal login: phone + signature, kept apart from the staff cookie.
   const [cp, cs] = String(req.cookies.wc || '').split('.');
   if (cp && cs && /^\d{10}$/.test(cp) && same(cs, custSig(cp))) req.customer = cp;
+  // Email or Google login: opens the bills of the mobile number it is linked to, if any.
+  const [ai, as] = String(req.cookies.wa || '').split('.');
+  if (ai && as && mongoose.isValidObjectId(ai) && same(as, hmac(`acct|${ai}`))) {
+    req.account = await Account.findById(ai).lean();
+    if (req.account) req.customer = req.account.phone || undefined;
+  }
   next();
 }));
 
@@ -159,7 +167,8 @@ const ACTIONS = {
   'POST /api/orders/:id/cancel': ['Bill cancelled', 'money'], 'POST /api/orders/:id/status': ['Order status changed', 'order'],
   'POST /api/orders/:id/stage': ['Order moved to a station', 'order'], 'POST /api/orders/:id/handover': ['Pieces handed over', 'order'],
   'POST /api/orders/:id/worker': ['Worker assigned to order', 'order'], 'POST /api/orders/:id/photos': ['Garment photo added', 'order'], 'DELETE /api/photos/:id': ['Garment photo deleted', 'order'],
-  'PATCH /api/customers/:phone': ['Customer language changed', 'customer'], 'POST /api/golive/start': ['Test data cleared, went live', 'security'], 'POST /api/orders/late/notify': ['Late-order messages sent', 'order'],
+  'PATCH /api/customers/:phone': ['Customer details changed', 'customer'], 'POST /api/orders/:id/resend': ['Messages sent again', 'order'],
+  'POST /api/my/phone': ['Customer added a mobile number', 'customer'], 'POST /api/my/orders/:orderNo/deliver': ['Customer asked for home delivery', 'customer'], 'POST /api/my/bookings/:jobNo/cancel': ['Customer cancelled a pickup', 'customer'], 'POST /api/golive/start': ['Test data cleared, went live', 'security'], 'POST /api/orders/late/notify': ['Late-order messages sent', 'order'],
   'POST /api/jobs': ['Pickup/delivery created', 'order'], 'POST /api/jobs/:id/assign': ['Pickup/delivery assigned', 'order'], 'POST /api/jobs/:id/close': ['Pickup/delivery closed', 'order'],
   'POST /api/dues/remind': ['Payment reminders sent', 'money'],
   'POST /api/expenses': ['Expense recorded', 'money'], 'POST /api/expenses/:id/pay': ['Supplier bill paid', 'money'], 'POST /api/expenses/:id/void': ['Expense cancelled', 'money'],
@@ -179,7 +188,7 @@ const ACTIONS = {
   'GET /api/export/backup.json': ['Full backup downloaded', 'security'], 'GET /api/export/:type': ['Data exported', 'security'],
   'GET /api/books/tally.xml': ['Tally export downloaded', 'security'], 'GET /api/books/gst.csv': ['GST export downloaded', 'security'],
 };
-const SKIP_AUDIT = /^\/api\/(login|logout|my\/otp|my\/verify|my\/login|my\/logout|client-error|razorpay\/webhook|2fa\/setup|setup\/(whatsapp|razorpay)\/test)/;
+const SKIP_AUDIT = /^\/api\/(login|logout|my\/otp|my\/verify|my\/login|my\/logout|my\/email|client-error|razorpay\/webhook|2fa\/setup|setup\/(whatsapp|razorpay|email)\/test)/;
 const pickOrder = (o) => o && ({ orderNo: o.orderNo, status: o.status, stage: o.stage, shelf: o.shelf, worker: o.worker?.name,
   items: (o.items || []).map((i) => `${i.qty}× ${i.name} ${rupees(i.linePaise)}${i.deliveredQty ? ` (${i.deliveredQty} given)` : ''}`),
   discountPaise: o.discountPaise || 0, totalPaise: o.totalPaise, paidPaise: o.paidPaise, balancePaise: o.balancePaise,
@@ -224,7 +233,7 @@ app.use(wrap(async (req, res, next) => {
     else if (req.body?.reason) summary = `Reason: ${String(req.body.reason).slice(0, 200)}`;
     else if (isExport) summary = req.originalUrl.slice(0, 200);
     const by = req.user ? { id: req.user._id, name: req.user.name, role: req.user.role }
-      : req.byKey ? { name: 'nightly backup job', role: 'system' } : req.customer ? { name: `customer ${req.customer}`, role: 'customer' } : { name: 'public', role: 'public' };
+      : req.byKey ? { name: 'nightly backup job', role: 'system' } : req.customer ? { name: `customer ${req.customer}`, role: 'customer' } : req.account ? { name: `customer ${req.account.email}`, role: 'customer' } : { name: 'public', role: 'public' };
     audit({ action: label, kind, by, ip: req.ip, ref: body?.orderNo || body?.jobNo || body?.no || before?.orderNo || before?.jobNo || before?.name || '', summary, ...diff });
   });
   next();
@@ -270,28 +279,67 @@ async function setCustomerLang(phone, lang) {
   await Customer.updateOne({ phone }, { $set: { lang } }, { upsert: true });
   await Order.updateMany({ customerPhone: phone, lang: { $ne: lang } }, { $set: { lang } }, { timestamps: false });
 }
-async function notify(kind, phone, params, ref) {
-  const s = await shop();
-  if (!integrations().whatsapp || s.autoWhatsApp === false) return null;
+// Every update goes out by WhatsApp (when connected) and by email (when connected and the customer gave one).
+async function notify(kind, phone, params, ref, order) {
   const lang = kind === 'shop_alert' ? 'en' : await customerLang(phone);
   if (typeof params === 'function') params = params(lang);
-  // A message that failed because of the network or a busy WhatsApp server is tried again after 20 s and 2 min.
-  // Messages WhatsApp refused (wrong number, template problem) are not retried. Login codes are never retried late.
-  let r = await sendWhatsApp(phone, kind, params, fetch, lang);
-  for (const wait of kind === 'otp' ? [] : [20_000, 120_000]) {
+  const [wa] = await Promise.all([
+    notifyWhatsApp(kind, phone, params, ref, lang),
+    kind === 'shop_alert' ? null : notifyEmail(kind, phone, params, ref, lang, order).catch((e) => console.error('email:', e.message)),
+  ]);
+  return wa;
+}
+async function withRetry(send, waits) {
+  let r = await send();
+  for (const wait of waits) {
     if (r.ok || !r.retry) break;
     await new Promise((ok) => setTimeout(ok, process.env.APP_ENV === 'test' ? 50 : wait));
-    r = await sendWhatsApp(phone, kind, params, fetch, lang);
+    r = await send();
     if (r.ok) r.retried = true;
   }
+  return r;
+}
+async function notifyWhatsApp(kind, phone, params, ref, lang) {
+  const s = await shop();
+  if (!integrations().whatsapp || s.autoWhatsApp === false) return null;
+  // A message that failed because of the network or a busy WhatsApp server is tried again after 20 s and 2 min.
+  // Messages WhatsApp refused (wrong number, template problem) are not retried. Login codes are never retried late.
+  const r = await withRetry(() => sendWhatsApp(phone, kind, params, fetch, lang), kind === 'otp' ? [] : [20_000, 120_000]);
   await Notice.create({ kind, phone, ref, ok: r.ok, error: r.error || (r.retried ? 'sent on retry' : r.fellBack ? 'sent in English: the Tamil template is not approved yet' : undefined) }).catch(() => {});
   if (!r.ok) console.error(`WhatsApp ${kind} to ${phone} failed: ${r.error}`);
   return r;
 }
+async function notifyEmail(kind, phone, params, ref, lang, order) {
+  if (!emailOn()) return null;
+  const c = await Customer.findOne({ phone }).select('email emailUpdates name').lean();
+  if (!c?.email || c.emailUpdates === false) return null;
+  const s = await shop();
+  const m = updateEmail(kind, params, ref, { lang, shop: s, order });
+  // The bill itself travels with the first email, so the customer keeps it even without the link.
+  const attachments = kind === 'order_received' && order ? [{ name: `${order.orderNo}.pdf`, content: await invoiceBuffer(order) }] : [];
+  const r = await withRetry(() => sendEmail({ to: c.email, name: c.name, ...m, attachments, shopName: s.shopName }), [20_000, 120_000]);
+  await Notice.create({ kind, channel: 'email', to: c.email, phone, ref, ok: r.ok, error: r.error || (r.retried ? 'sent on retry' : undefined) }).catch(() => {});
+  if (!r.ok) console.error(`Email ${kind} for ${ref} failed: ${r.error}`);
+  return r;
+}
+async function invoiceShop() {
+  const lg = await Settings.findById('shop').select('+logo logoType').lean();
+  const sh = await shop();
+  return { ...sh, logo: lg?.logo ? Buffer.from(lg.logo.buffer || lg.logo) : isWashbae(sh) ? readFileSync(DEFAULT_LOGO) : null };
+}
+async function invoiceBuffer(o) {
+  const out = new PassThrough();
+  const chunks = [];
+  out.on('data', (c) => chunks.push(c));
+  const done = new Promise((ok, no) => { out.on('end', ok); out.on('error', no); });
+  writeInvoicePdf({ ...o, grossPaise: o.grossPaise ?? o.totalPaise }, await invoiceShop(), out);
+  await done;
+  return Buffer.concat(chunks);
+}
 const later = (fn) => setImmediate(() => Promise.resolve().then(fn).catch((e) => console.error('notify:', e.message)));
 const billLink = (req, o) => `${origin(req)}/b/${o.token}`;
 const msg = {
-  received: (req, o) => notify('order_received', o.customerPhone, (l) => [o.customerName, o.orderNo, rupees(o.totalPaise), formatDate(o.dueDate, l), billLink(req, o)], o.orderNo),
+  received: (req, o) => notify('order_received', o.customerPhone, (l) => [o.customerName, o.orderNo, rupees(o.totalPaise), formatDate(o.dueDate, l), billLink(req, o)], o.orderNo, o),
   processing: (req, o, stageName) => notify('processing', o.customerPhone, (l) => [o.customerName, o.orderNo, l === 'ta' ? tr('ta', stageName) : stageName.toLowerCase()], o.orderNo),
   ready: (req, o) => notify('order_ready', o.customerPhone, [o.customerName, o.orderNo, rupees(o.balancePaise), billLink(req, o)], o.orderNo),
   outForDelivery: (o, by) => notify('out_for_delivery', o.customerPhone, (l) => [o.customerName, o.orderNo, by || tr(l, 'our delivery staff')], o.orderNo),
@@ -301,7 +349,12 @@ const msg = {
   delayed: (o) => notify('order_delayed', o.customerPhone, [o.customerName, o.orderNo], o.orderNo),
   // Alert to the shop's own numbers (Shop settings → Alert numbers)
   shop: async (what, ref, name, phone, detail) => {
-    for (const to of (await shop()).alertPhones || []) await notify('shop_alert', to, [what, ref, name, phone, detail], ref);
+    const s = await shop();
+    if (s.alertEmail && emailOn()) {
+      const r = await sendEmail({ to: s.alertEmail, ...updateEmail('shop_alert', [what, ref, name, phone, detail], `${what} ${ref}`, { shop: s }), shopName: s.shopName });
+      await Notice.create({ kind: 'shop_alert', channel: 'email', to: s.alertEmail, phone, ref, ok: r.ok, error: r.error }).catch(() => {});
+    }
+    for (const to of s.alertPhones || []) await notify('shop_alert', to, [what, ref, name, phone, detail], ref);
   },
 };
 
@@ -315,7 +368,7 @@ app.get('/healthz', wrap(async (req, res) => {
 const publicShop = (s) => ({
   shopName: s.shopName, address: s.address, phone: s.phone, upiId: s.upiId, gstin: s.gstin,
   gstRate: s.gstRate, gstInclusive: s.gstInclusive, billFooter: s.billFooter, machines: s.machines || [],
-  autoWhatsApp: s.autoWhatsApp !== false, integrations: integrations(), alertPhones: s.alertPhones || [],
+  autoWhatsApp: s.autoWhatsApp !== false, integrations: integrations(), alertPhones: s.alertPhones || [], alertEmail: s.alertEmail || '',
   staging: process.env.APP_ENV === 'staging', // the test copy shows a warning bar
   hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0,
   racks: { labels: s.racks?.labels || [], perRack: s.racks?.perRack || 3 },
@@ -425,6 +478,7 @@ app.patch('/api/settings', needLogin, needOwner, wrap(async (req, res) => {
     if (list.length > 3) throw new InputError('Up to 3 alert numbers');
     set.alertPhones = [...new Set(list.map((x) => normalizePhone(x)))];
   }
+  if (b.alertEmail !== undefined) set.alertEmail = String(b.alertEmail).trim() ? normalizeEmail(b.alertEmail) : '';
   if (b.machines !== undefined) {
     const list = (Array.isArray(b.machines) ? b.machines : String(b.machines).split(',')).map((m) => text(m, 30, 'machine name')).filter(Boolean);
     if (list.length > 20) throw new InputError('Up to 20 machines');
@@ -540,9 +594,13 @@ app.get('/api/customers/lookup', needLogin, wrap(async (req, res) => {
   const last = await Order.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean();
   const job = last ? null : await Job.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean();
   const src = last || job;
-  const c = await Customer.findOne({ phone }).select('name addresses lang').lean(); // also imported or app-only customers
-  if (src) return res.json({ name: src.customerName, address: src.address || '', lang: c?.lang || '' });
-  res.json(c?.name ? { name: c.name, address: c.addresses?.[0] || '', lang: c.lang || '' } : null);
+  const c = await Customer.findOne({ phone }).select('name addresses lang email').lean(); // also imported or app-only customers
+  // Email logins that say this is their number but have not proved it. Staff can confirm it with the customer standing here.
+  const claims = (await Account.find({ claimPhone: phone, phone: null }).sort({ updatedAt: -1 }).limit(3).select('email name').lean()).map((a) => ({ id: a._id, email: a.email, name: a.name }));
+  const extra = { email: c?.email || '', claims };
+  if (src) return res.json({ name: src.customerName, address: src.address || '', lang: c?.lang || '', ...extra });
+  if (c?.name) return res.json({ name: c.name, address: c.addresses?.[0] || '', lang: c.lang || '', ...extra });
+  res.json(claims.length ? { name: '', address: '', lang: '', ...extra } : null);
 }));
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 app.get('/api/customers', needLogin, wrap(async (req, res) => {
@@ -568,7 +626,8 @@ app.get('/api/customers/:phone', needLogin, wrap(async (req, res) => {
   const live = orders.filter((o) => o.status !== 'cancelled');
   const rated = orders.filter((o) => o.feedback?.rating);
   res.json({
-    phone, name: c?.name || orders[0]?.customerName, addresses: c?.addresses || [], promos: c?.promos !== false, portal: !!c?.lastLoginAt, lang: c?.lang || 'en',
+    phone, name: c?.name || orders[0]?.customerName, addresses: c?.addresses || [], promos: c?.promos !== false, portal: !!c?.lastLoginAt, lang: c?.lang || 'en', email: c?.email || '', emailUpdates: c?.emailUpdates !== false,
+    logins: (await Account.find({ phone }).select('email google').lean()).map((a) => ({ email: a.email, google: a.google })),
     since: orders[orders.length - 1]?.createdAt || c?.createdAt, orders,
     billedPaise: live.reduce((n, o) => n + o.totalPaise, 0), duePaise: live.reduce((n, o) => n + o.balancePaise, 0),
     rating: rated.length ? rated.reduce((n, o) => n + o.feedback.rating, 0) / rated.length : null,
@@ -577,11 +636,29 @@ app.get('/api/customers/:phone', needLogin, wrap(async (req, res) => {
 
 app.patch('/api/customers/:phone', needLogin, wrap(async (req, res) => {
   const phone = normalizePhone(req.params.phone);
-  if (!LANGS.includes(req.body?.lang)) throw new InputError('Choose English or Tamil');
+  const b = req.body || {};
+  if (b.lang === undefined && b.email === undefined) throw new InputError('Nothing to change');
+  if (b.lang !== undefined && !LANGS.includes(b.lang)) throw new InputError('Choose English or Tamil');
+  const email = b.email === undefined ? undefined : String(b.email).trim() ? normalizeEmail(b.email) : '';
   if (!(await Customer.exists({ phone })) && !(await Order.exists({ customerPhone: phone }))) throw new InputError('Customer not found');
-  await setCustomerLang(phone, req.body.lang);
-  res.json({ ok: true, lang: req.body.lang });
+  if (b.lang) await setCustomerLang(phone, b.lang);
+  if (email !== undefined) await setCustomerEmail(phone, email);
+  res.json({ ok: true, lang: b.lang, email });
 }));
+
+// The address staff type is the one updates go to. If that person already has an email login, it opens this number's bills.
+async function setCustomerEmail(phone, email) {
+  await Customer.updateOne({ phone }, { $set: { email } }, { upsert: true });
+  if (email) await Account.updateOne({ email, phone: null }, { $set: { phone }, $unset: { claimPhone: 1 } });
+}
+async function linkAccount(accountId, phone) {
+  const a = await Account.findOneAndUpdate({ _id: accountId, phone: null }, { $set: { phone }, $unset: { claimPhone: 1 } }, { new: true, lean: true });
+  if (!a) return null;
+  await Customer.updateOne({ phone }, { $setOnInsert: { name: a.name } }, { upsert: true });
+  await Customer.updateOne({ phone, email: { $in: ['', null] } }, { $set: { email: a.email } });
+  audit({ action: 'Customer email login linked', kind: 'security', by: { name: 'system', role: 'system' }, ref: phone, summary: a.email });
+  return a;
+}
 
 // ---------- orders ----------
 app.post('/api/orders', needLogin, wrap(async (req, res) => {
@@ -629,6 +706,8 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
   // The language picked on the bill, else what this customer used before.
   if (LANGS.includes(b.lang)) await setCustomerLang(customerPhone, b.lang);
   const lang = LANGS.includes(b.lang) ? b.lang : await customerLang(customerPhone);
+  const customerEmail = String(b.customerEmail || '').trim() ? normalizeEmail(b.customerEmail) : '';
+  const firstBill = job?.account ? !(await Order.exists({ customerPhone })) : false;
   const { seq, orderNo } = await nextOrderNo();
   let order;
   try {
@@ -653,6 +732,10 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
   }
   await Customer.updateOne({ phone: customerPhone }, { $setOnInsert: { name: customerName, addresses: order.address ? [order.address] : [] } }, { upsert: true }).catch(() => {});
   await Customer.updateOne({ phone: customerPhone, name: '' }, { $set: { name: customerName, ...(order.address ? { addresses: [order.address] } : {}) } }).catch(() => {});
+  if (customerEmail) await setCustomerEmail(customerPhone, customerEmail).catch(() => {});
+  // Staff asked the customer at the counter, or this is the first bill for a pickup booked from that login.
+  if (b.linkAccount && mongoose.isValidObjectId(b.linkAccount) && await Account.exists({ _id: b.linkAccount, claimPhone: customerPhone })) await linkAccount(b.linkAccount, customerPhone).catch(() => {});
+  else if (firstBill && await Account.exists({ _id: job.account, claimPhone: customerPhone })) await linkAccount(job.account, customerPhone).catch(() => {});
   if (job) {
     await Job.updateOne({ _id: job._id }, {
       $set: { status: 'done', order: order._id, orderNo, ...(job.assignedTo?.id ? {} : { assignedTo: me(req) }) },
@@ -724,8 +807,20 @@ app.delete('/api/photos/:id', needLogin, needOwner, wrap(async (req, res) => {
 app.get('/api/orders/:id', needLogin, wrap(async (req, res) => {
   const o = await Order.findById(oid(req.params.id)).lean();
   if (!o) throw new InputError('Order not found');
-  const [jobs, photos] = await Promise.all([Job.find({ order: o._id }).sort({ createdAt: 1 }).lean(), photosOf(o._id)]);
-  res.json({ ...view(o, req), jobs, photos });
+  const [jobs, photos, messages, c] = await Promise.all([Job.find({ order: o._id }).sort({ createdAt: 1 }).lean(), photosOf(o._id), messagesOf(o), Customer.findOne({ phone: o.customerPhone }).select('email').lean()]);
+  res.json({ ...view(o, req), jobs, photos, messages, customerEmail: c?.email || '' });
+}));
+const messagesOf = (o) => Notice.find({ ref: { $in: [o.orderNo, ...(o.payments || []).map((p) => p.receiptNo).filter(Boolean)] }, kind: { $ne: 'shop_alert' } }).sort({ at: 1 }).limit(40).select('kind channel to phone ok error at').lean();
+// Sends the message that fits the order right now again: the bill, or "ready".
+app.post('/api/orders/:id/resend', needLogin, wrap(async (req, res) => {
+  const o = await Order.findById(oid(req.params.id)).lean();
+  if (!o) throw new InputError('Order not found');
+  if (o.status === 'cancelled') throw new InputError('This bill is cancelled');
+  if (!integrations().whatsapp && !emailOn()) throw new InputError('Connect WhatsApp or email first (More → Connect apps)');
+  const kind = o.status === 'ready' ? 'order_ready' : 'order_received';
+  if (await Notice.exists({ ref: o.orderNo, kind, ok: true, at: { $gt: new Date(Date.now() - 60_000) } })) throw new InputError('It was sent less than a minute ago');
+  await (o.status === 'ready' ? msg.ready(req, o) : msg.received(req, o));
+  res.json({ orderNo: o.orderNo, messages: await messagesOf(o) });
 }));
 
 app.post('/api/orders/:id/payments', needLogin, wrap(async (req, res) => {
@@ -1018,16 +1113,19 @@ async function setupView(req) {
   return {
     config: integrations(), otp: otpEnabled(),
     keys: Object.fromEntries(KEY_NAMES.map((k) => [k, { set: !!keySource(k), source: keySource(k), value: keySource(k) === 'render' ? '(set in Render)' : mask(k, keys[k]) }])),
-    webhookUrl: `${origin(req)}/api/razorpay/webhook`,
+    webhookUrl: `${origin(req)}/api/razorpay/webhook`, googleRedirect: googleRedirect(req), site: origin(req),
   };
 }
 const KEY_RULES = {
   WA_TOKEN: /^[A-Za-z0-9_-]{40,600}$/, WA_PHONE_ID: /^\d{6,25}$/, WA_BUSINESS_ID: /^\d{6,25}$/,
   RAZORPAY_KEY_ID: /^rzp_(test|live)_[A-Za-z0-9]{6,40}$/, RAZORPAY_KEY_SECRET: /^[A-Za-z0-9]{10,60}$/, RAZORPAY_WEBHOOK_SECRET: /^[\x21-\x7e]{12,100}$/,
   MSG91_AUTH_KEY: /^[A-Za-z0-9]{10,60}$/, MSG91_OTP_TEMPLATE_ID: /^[A-Za-z0-9]{6,40}$/,
+  BREVO_API_KEY: /^xkeysib-[A-Za-z0-9-]{20,160}$/, EMAIL_FROM: /^[^\s@,;<>]+@[^\s@,;<>]+\.[a-z]{2,24}$/i,
+  GOOGLE_CLIENT_ID: /^[A-Za-z0-9-]+\.apps\.googleusercontent\.com$/, GOOGLE_CLIENT_SECRET: /^[A-Za-z0-9_-]{16,80}$/,
 };
 const KEY_LABEL = { WA_TOKEN: 'WhatsApp access token', WA_PHONE_ID: 'Phone number ID', WA_BUSINESS_ID: 'WhatsApp Business Account ID', RAZORPAY_KEY_ID: 'Razorpay Key ID',
-  RAZORPAY_KEY_SECRET: 'Razorpay Key Secret', RAZORPAY_WEBHOOK_SECRET: 'Webhook secret', MSG91_AUTH_KEY: 'MSG91 auth key', MSG91_OTP_TEMPLATE_ID: 'MSG91 OTP template ID' };
+  RAZORPAY_KEY_SECRET: 'Razorpay Key Secret', RAZORPAY_WEBHOOK_SECRET: 'Webhook secret', MSG91_AUTH_KEY: 'MSG91 auth key', MSG91_OTP_TEMPLATE_ID: 'MSG91 OTP template ID',
+  BREVO_API_KEY: 'Brevo API key', EMAIL_FROM: 'Sender email', GOOGLE_CLIENT_ID: 'Google Client ID', GOOGLE_CLIENT_SECRET: 'Google Client secret' };
 app.get('/api/setup', needLogin, needOwner, wrap(async (req, res) => res.json(await setupView(req))));
 app.patch('/api/setup', needLogin, needOwner, wrap(async (req, res) => {
   const b = req.body || {};
@@ -1059,6 +1157,13 @@ app.get('/api/setup/whatsapp/templates', needLogin, needOwner, wrap(async (req, 
 app.post('/api/setup/whatsapp/templates', needLogin, needOwner, wrap(async (req, res) => {
   if (!integrations().templatesManaged) throw new InputError('Save the token and WhatsApp Business Account ID first');
   try { res.json(await createTemplates()); } catch (e) { throw new InputError(`Meta said: ${e.message}`); }
+}));
+app.post('/api/setup/email/test', needLogin, needOwner, wrap(async (req, res) => {
+  if (!emailOn()) throw new InputError('Save the Brevo API key and sender email first');
+  const s = await shop();
+  const r = await sendEmail({ to: normalizeEmail(req.body?.email), subject: `Test from ${s.shopName}`, html: `<p>Email is working for ${escapeHtml(s.shopName)}.</p>`, text: `Email is working for ${s.shopName}.`, shopName: s.shopName });
+  if (!r.ok) throw new InputError(`Brevo said: ${r.error}`);
+  res.json({ ok: true });
 }));
 app.post('/api/setup/razorpay/test', needLogin, needOwner, wrap(async (req, res) => {
   if (!integrations().payments) throw new InputError('Save the Key ID and Key Secret first');
@@ -1136,7 +1241,7 @@ app.get('/api/golive', needLogin, needOwner, wrap(async (req, res) => {
     done: {
       shop: Boolean(s.address && s.phone), prices: prices.length > 0 && stillSample < prices.length / 2, gst: Boolean(s.gstin && s.gstRate > 0),
       staff: staff > 0, twoStep: Boolean(req.user.totpOn), backupKey: Boolean(s.backupKeyHash), backup: backupAge !== null && backupAge < 30,
-      whatsapp: i.whatsapp, alerts: (s.alertPhones || []).length > 0, upi: Boolean(s.upiId), razorpay: i.payments && i.webhook && i.paymentsMode === 'live', books: Boolean(s.books?.startDate),
+      whatsapp: i.whatsapp, email: i.email, google: i.google, alerts: (i.whatsapp && (s.alertPhones || []).length > 0) || (i.email && Boolean(s.alertEmail)), upi: Boolean(s.upiId), razorpay: i.payments && i.webhook && i.paymentsMode === 'live', books: Boolean(s.books?.startDate),
     },
     info: { stillSample, priceCount: prices.length, gstRate: s.gstRate || 0, paymentsMode: i.paymentsMode },
   });
@@ -1152,7 +1257,7 @@ app.post('/api/golive/start', needLogin, needOwner, rateLimit({ windowMs: 15 * 6
   if (bills > TRIAL_MAX) throw new InputError(`There are ${bills} bills here. That is more than a trial, so they will not be deleted. Ask your developer.`);
   const cleared = {};
   for (const [name, M] of [['photos', GarmentPhoto], ['issues', Issue], ['bookings', Job], ['payment events', PaymentEvent], ['message log', Notice], ['cash counts', CashClose],
-    ['cash entries', CashEntry], ['expenses', Expense], ['Tally exports', TallyExport], ['customers', Customer], ['bills', Order]]) {
+    ['cash entries', CashEntry], ['expenses', Expense], ['Tally exports', TallyExport], ['customer logins', Account], ['customers', Customer], ['bills', Order]]) {
     cleared[name] = (await M.deleteMany({})).deletedCount;
   }
   await Counter.deleteMany({ _id: { $in: ['order', 'job', 'receipt', 'refund', 'issue', 'expense', 'cash'] } });
@@ -1211,7 +1316,7 @@ app.get('/api/reconcile', needLogin, needOwner, wrap(async (req, res) => {
 // Full backup in MongoDB Extended JSON, so ids, dates and numbers come back exactly (scripts/restore.mjs).
 // The owner can download it; the nightly GitHub job uses the backup key instead of a login.
 const BACKUP_SETS = [
-  ['users', User], ['prices', Price], ['customers', Customer], ['jobs', Job], ['orders', Order], ['counters', Counter],
+  ['users', User], ['prices', Price], ['customers', Customer], ['accounts', Account], ['jobs', Job], ['orders', Order], ['counters', Counter],
   ['suppliers', Supplier], ['expenses', Expense], ['cashentries', CashEntry], ['cashcloses', CashClose],
   ['stockitems', StockItem], ['stockmoves', StockMove], ['tallyexports', TallyExport], ['paymentevents', PaymentEvent], ['auditlogs', AuditLog], ['issues', Issue],
 ];
@@ -1515,7 +1620,7 @@ app.post('/api/public/book', rateLimit({ windowMs: 60 * 60 * 1000, limit: lim(5)
 }));
 app.get('/api/public/shop', wrap(async (req, res) => {
   const s = await shop();
-  res.json({ shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0, otp: otpEnabled(), payments: integrations().payments });
+  res.json({ shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0, otp: otpEnabled(), email: emailOn(), google: googleOn(), payments: integrations().payments });
 }));
 
 // ---------- printable QR tag ----------
@@ -1547,16 +1652,28 @@ async function customerLogin(req, res, phone) {
     || (await Job.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean());
   await Customer.updateOne({ phone }, { $set: { lastLoginAt: new Date() }, $setOnInsert: { name: last?.customerName || '', addresses: last?.address ? [last.address] : [] } }, { upsert: true });
   if (req.lang) await setCustomerLang(phone, req.lang);
-  res.cookie('wc', `${phone}.${custSig(phone)}`, COOKIE).json({ ok: true });
+  res.clearCookie('wa', COOKIE).cookie('wc', `${phone}.${custSig(phone)}`, COOKIE).json({ ok: true });
 }
-// One-time code by WhatsApp or SMS. Works for new customers too: verifying the code creates their account.
-app.post('/api/my/otp', custLimit, wrap(async (req, res) => {
-  if (!otpEnabled()) throw new InputError('Login codes are not set up yet');
-  const phone = normalizePhone(req.body?.phone);
-  if (await Otp.exists({ phone, createdAt: { $gt: new Date(Date.now() - 60000) } })) throw new InputError('A code was just sent. Wait a minute before asking again.');
-  if ((await Otp.countDocuments({ phone, createdAt: { $gt: new Date(Date.now() - 3600000) } })) >= 5) throw new InputError('Too many codes for this number. Try again in an hour.');
+// Asking for and checking a code, for a mobile number ("9842…") or an email address ("email:…").
+async function newCode(who) {
+  if (await Otp.exists({ phone: who, createdAt: { $gt: new Date(Date.now() - 60000) } })) throw new InputError('A code was just sent. Wait a minute before asking again.');
+  if ((await Otp.countDocuments({ phone: who, createdAt: { $gt: new Date(Date.now() - 3600000) } })) >= 5) throw new InputError('Too many codes. Try again in an hour.');
   const code = String(randomInt(100000, 1000000));
-  const otp = await Otp.create({ phone, hash: hmac(`otp|${phone}|${code}`), expiresAt: new Date(Date.now() + 10 * 60000) });
+  return { code, otp: await Otp.create({ phone: who, hash: hmac(`otp|${who}|${code}`), expiresAt: new Date(Date.now() + 10 * 60000) }) };
+}
+async function checkCode(who, given, req) {
+  const code = String(given || '').replace(/\D/g, '');
+  // The try is counted before the code is compared, so tries sent at the same moment cannot get extra guesses.
+  const otp = await Otp.findOneAndUpdate({ phone: who, expiresAt: { $gt: new Date() }, attempts: { $lt: 5 } }, { $inc: { attempts: 1 } }, { sort: { createdAt: -1 }, new: true, lean: true });
+  if (!otp) throw new InputError('The code has expired. Ask for a new one.');
+  if (!(code.length === 6 && same(otp.hash, hmac(`otp|${who}|${code}`)))) {
+    audit({ action: 'Customer login code wrong', kind: 'security', by: { name: `customer ${who.replace('email:', '')}`, role: 'customer' }, ip: req.ip, ok: false });
+    throw new InputError('Wrong code. Check the latest message and try again.');
+  }
+  await Otp.deleteMany({ phone: who });
+}
+async function sendPhoneCode(req, phone) {
+  const { code, otp } = await newCode(phone);
   const sent = await sendOtp(phone, code, fetch, req.lang || await customerLang(phone));
   if (!sent.ok) {
     await Otp.deleteOne({ _id: otp._id });
@@ -1564,48 +1681,156 @@ app.post('/api/my/otp', custLimit, wrap(async (req, res) => {
     throw new InputError("Couldn't send the code. Please try again in a minute.");
   }
   audit({ action: 'Customer login code sent', kind: 'security', by: { name: `customer ${phone}`, role: 'customer' }, ip: req.ip, summary: `by ${sent.via}` });
-  res.json({ via: sent.via });
+  return sent.via;
+}
+// Bill numbers run in order, so a number gets only 6 wrong guesses an hour, from anywhere.
+const refTries = new Map();
+async function ownsBill(phone, refText) {
+  const t = refTries.get(phone);
+  if (t && t.until > Date.now() && t.n >= lim(6)) throw new InputError('Too many tries. Please wait an hour, or ask at the shop.');
+  const ref = String(refText || '').trim().toUpperCase().replace(/\s/g, '').slice(0, 12);
+  const ok = /^WB-\d+$/.test(ref) ? await Order.exists({ customerPhone: phone, orderNo: ref })
+    : /^J-\d+$/.test(ref) ? await Job.exists({ customerPhone: phone, jobNo: ref }) : null;
+  if (ok) { refTries.delete(phone); return true; }
+  if (refTries.size > 5000) refTries.clear();
+  refTries.set(phone, t && t.until > Date.now() ? { ...t, n: t.n + 1 } : { n: 1, until: Date.now() + 3600000 });
+  return false;
+}
+
+// ---------- customer accounts by email or Google ----------
+const googleRedirect = (req) => `${origin(req)}/api/my/google/callback`;
+async function accountLogin(req, res, { email, name = '', google = false, link = false }) {
+  const linkTo = link && req.customer ? req.customer : null; // "add an email login" from inside a phone login
+  let a = await Account.findOneAndUpdate({ email }, { $set: { lastLoginAt: new Date(), ...(google ? { google: true } : {}) }, $setOnInsert: { name } }, { upsert: true, new: true, lean: true });
+  if (linkTo && a.phone && a.phone !== linkTo) throw new InputError('This email already belongs to another account');
+  if (!a.phone) {
+    // Staff wrote this email on exactly one customer's bill: it is theirs.
+    const known = linkTo ? [] : await Customer.find({ email }).select('phone').limit(2).lean();
+    const phone = linkTo || (known.length === 1 ? known[0].phone : null);
+    if (phone) a = await linkAccount(a._id, phone) || a;
+  }
+  if (a.phone) {
+    await Customer.updateOne({ phone: a.phone }, { $set: { lastLoginAt: new Date() } });
+    if (req.lang) await setCustomerLang(a.phone, req.lang);
+  }
+  audit({ action: 'Customer logged in', kind: 'security', by: { name: `customer ${email}`, role: 'customer' }, ip: req.ip, summary: google ? 'with Google' : 'with an email code' });
+  res.clearCookie('wc', COOKIE).cookie('wa', `${a._id}.${hmac(`acct|${a._id}`)}`, COOKIE);
+}
+app.post('/api/my/email/otp', custLimit, wrap(async (req, res) => {
+  if (!emailOn()) throw new InputError('Email login is not set up yet');
+  const email = normalizeEmail(req.body?.email);
+  const s = await shop();
+  const { code, otp } = await newCode(`email:${email}`);
+  const r = await sendEmail({ to: email, ...codeEmail(code, { lang: req.lang || 'en', shop: s }), shopName: s.shopName });
+  if (!r.ok) {
+    await Otp.deleteOne({ _id: otp._id });
+    console.error('Email code failed:', r.error);
+    throw new InputError("Couldn't send the code. Please try again in a minute.");
+  }
+  audit({ action: 'Customer login code sent', kind: 'security', by: { name: `customer ${email}`, role: 'customer' }, ip: req.ip, summary: 'by email' });
+  res.json({ via: 'email' });
+}));
+app.post('/api/my/email/verify', custLimit, wrap(async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  await checkCode(`email:${email}`, req.body?.code, req);
+  await accountLogin(req, res, { email, link: Boolean(req.body?.link) });
+  res.json({ ok: true });
+}));
+app.get('/api/my/google', custLimit, (req, res) => {
+  if (!googleOn()) return res.redirect('/my');
+  const state = randomBytes(18).toString('base64url'), nonce = randomBytes(18).toString('base64url');
+  const ref = /^(WB|J)-\d{1,8}$/.test(String(req.query.ref || '')) ? req.query.ref : '';
+  res.cookie('wg', `${state}|${nonce}|${req.query.link ? 1 : 0}|${ref}`, { ...COOKIE, maxAge: 10 * 60 * 1000 });
+  res.redirect(googleUrl({ redirectUri: googleRedirect(req), state, nonce }));
+});
+app.get('/api/my/google/callback', custLimit, wrap(async (req, res) => {
+  const [state, nonce, link, ref] = String(req.cookies.wg || '').split('|');
+  res.clearCookie('wg', COOKIE);
+  const back = (q) => res.redirect(`/my${q}`);
+  if (!state || !same(state, String(req.query.state || '')) || !req.query.code) return back('?gerr=1');
+  try {
+    const p = await googleProfile({ code: String(req.query.code), redirectUri: googleRedirect(req), nonce });
+    if (!p) return back('?gerr=1');
+    await accountLogin(req, res, { ...p, google: true, link: link === '1' });
+    back(ref ? `?ref=${ref}` : '');
+  } catch (e) {
+    console.error('Google sign-in:', e.message);
+    back(e instanceof InputError ? '?gerr=2' : '?gerr=1');
+  }
+}));
+// Links a mobile number to an email login: a code sent to the number when codes are on, otherwise any bill number.
+// Without proof the number is only kept as a claim, and the answer never says whether that number has bills here.
+app.post('/api/my/phone', custLimit, wrap(async (req, res) => {
+  const a = req.account;
+  if (!a) return res.status(401).json({ error: 'Please log in' });
+  if (a.phone) throw new InputError('Your mobile number is already linked. Ask the shop to change it.');
+  const phone = normalizePhone(req.body?.phone);
+  const name = text(req.body?.name || a.name, 60, 'your name', true);
+  if (otpEnabled() && !req.body?.code) {
+    const via = await sendPhoneCode(req, phone);
+    await Account.updateOne({ _id: a._id }, { $set: { name, claimPhone: phone } });
+    return res.json({ need: 'code', via });
+  }
+  let proven = false;
+  if (otpEnabled()) { await checkCode(phone, req.body.code, req); proven = true; } else if (String(req.body?.ref || '').trim()) {
+    proven = await ownsBill(phone, req.body.ref);
+    if (!proven) throw new InputError("That number and bill don't match. Use a bill number (WB-…) or booking number (J-…) sent to this mobile.");
+  }
+  await Account.updateOne({ _id: a._id }, { $set: { name, claimPhone: phone } });
+  if (!proven) return res.json({ pending: true });
+  await linkAccount(a._id, phone);
+  if (req.lang) await setCustomerLang(phone, req.lang);
+  res.json({ linked: true });
+}));
+// One-time code by WhatsApp or SMS. Works for new customers too: verifying the code creates their account.
+app.post('/api/my/otp', custLimit, wrap(async (req, res) => {
+  if (!otpEnabled()) throw new InputError('Login codes are not set up yet');
+  const phone = normalizePhone(req.body?.phone);
+  res.json({ via: await sendPhoneCode(req, phone) });
 }));
 app.post('/api/my/verify', custLimit, wrap(async (req, res) => {
   const phone = normalizePhone(req.body?.phone);
-  const code = String(req.body?.code || '').replace(/\D/g, '');
-  const otp = await Otp.findOne({ phone, expiresAt: { $gt: new Date() } }).sort({ createdAt: -1 });
-  if (!otp || otp.attempts >= 5) throw new InputError('The code has expired. Ask for a new one.');
-  if (!(code.length === 6 && same(otp.hash, hmac(`otp|${phone}|${code}`)))) {
-    otp.attempts += 1;
-    await otp.save();
-    audit({ action: 'Customer login code wrong', kind: 'security', by: { name: `customer ${phone}`, role: 'customer' }, ip: req.ip, ok: false });
-    throw new InputError('Wrong code. Check the latest message and try again.');
-  }
-  await Otp.deleteMany({ phone });
+  await checkCode(phone, req.body?.code, req);
   audit({ action: 'Customer logged in', kind: 'security', by: { name: `customer ${phone}`, role: 'customer' }, ip: req.ip });
   await customerLogin(req, res, phone);
 }));
 app.post('/api/my/login', custLimit, wrap(async (req, res) => {
   if (otpEnabled()) throw new InputError('Log in with the code we send to your mobile');
   const phone = normalizePhone(req.body?.phone);
-  const ref = String(req.body?.ref || '').trim().toUpperCase().replace(/\s/g, '').slice(0, 12);
-  const ok = /^WB-\d+$/.test(ref) ? await Order.exists({ customerPhone: phone, orderNo: ref })
-    : /^J-\d+$/.test(ref) ? await Job.exists({ customerPhone: phone, jobNo: ref }) : null;
+  const ok = await ownsBill(phone, req.body?.ref);
   if (!ok) return res.status(401).json({ error: tr(req.lang, "That number and bill don't match. Use a bill number (WB-…) or booking number (J-…) sent to this mobile.") });
   await customerLogin(req, res, phone);
 }));
-app.post('/api/my/logout', (req, res) => res.clearCookie('wc', COOKIE).json({ ok: true }));
-app.get('/api/my', needCustomer, wrap(async (req, res) => {
+app.post('/api/my/logout', (req, res) => res.clearCookie('wc', COOKIE).clearCookie('wa', COOKIE).json({ ok: true }));
+const needAccount = (req, res, next) => (req.customer || req.account ? next() : res.status(401).json({ error: 'Please log in' }));
+app.get('/api/my', needAccount, wrap(async (req, res) => {
   const phone = req.customer;
   const s = await shop();
+  if (!phone) { // an email login that is not linked to a mobile number yet
+    const a = req.account;
+    return res.json({
+      needsPhone: true, otp: otpEnabled(), profile: { phone: '', email: a.email, name: a.name || '', claimPhone: a.claimPhone || '', addresses: [], lang: req.lang || '' },
+      shop: { shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0 },
+      duePaise: 0, orders: [], payments: [],
+      bookings: await Job.find({ account: a._id, type: 'pickup', status: { $in: ['open', 'assigned'] } }).sort({ createdAt: -1 }).select('jobNo slot status address createdAt').lean(),
+    });
+  }
   const [c, orders, jobs] = await Promise.all([
     Customer.findOne({ phone }).lean(),
     Order.find({ customerPhone: phone }).sort({ createdAt: -1 }).limit(100)
-      .select('orderNo customerName createdAt status stage shelf totalPaise paidPaise balancePaise token payments items.qty feedback dueDate').lean(),
+      .select('orderNo customerName createdAt status stage shelf totalPaise paidPaise balancePaise token payments items.qty items.name feedback dueDate address').lean(),
     Job.find({ customerPhone: phone, type: 'pickup', status: { $in: ['open', 'assigned'] } }).sort({ createdAt: -1 }).select('jobNo slot status address createdAt').lean(),
   ]);
   const duePaise = orders.filter((o) => o.status !== 'cancelled').reduce((n, o) => n + o.balancePaise, 0);
+  const open = orders.filter((o) => ['received', 'ready'].includes(o.status)).map((o) => o._id);
+  const deliveries = new Map((await Job.find({ order: { $in: open }, type: 'delivery', status: { $in: ['open', 'assigned'] } }).select('order status slot').lean()).map((j) => [String(j.order), { status: j.status, slot: j.slot }]));
+  const logins = (await Account.find({ phone }).select('email google').lean()).map((a) => ({ email: a.email, google: a.google }));
   res.json({
-    profile: { phone, name: c?.name || orders[0]?.customerName || '', addresses: c?.addresses || [], promos: c?.promos !== false, lang: c?.lang || '' },
+    profile: { phone, name: c?.name || orders[0]?.customerName || '', addresses: c?.addresses || [], promos: c?.promos !== false, lang: c?.lang || '', email: c?.email || '', emailUpdates: c?.emailUpdates !== false, logins },
+    canEmail: emailOn(), canGoogle: googleOn(),
     shop: { shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0 },
     duePaise, payAll: s.upiId && duePaise > 0 ? upiLink(s.upiId, s.shopName, duePaise, 'Dues') : null,
-    orders: orders.map(({ token, payments, items, ...o }) => ({ ...o, pieces: items.reduce((n, i) => n + i.qty, 0), billUrl: `/b/${token}` })),
+    orders: orders.map(({ token, payments, items, ...o }) => ({ ...o, items: items.map((i) => ({ name: i.name, qty: i.qty })), delivery: deliveries.get(String(o._id)) || null, pdfUrl: `/b/${token}/pdf`, pieces: items.reduce((n, i) => n + i.qty, 0), billUrl: `/b/${token}` })),
     payments: orders.flatMap((o) => (o.payments || []).map((p) => ({ orderNo: o.orderNo, receiptNo: p.receiptNo, amountPaise: p.amountPaise, mode: p.mode, at: p.at })))
       .sort((a, b) => new Date(b.at) - new Date(a.at)),
     bookings: jobs,
@@ -1620,19 +1845,22 @@ app.patch('/api/my/profile', needCustomer, wrap(async (req, res) => {
     set.addresses = b.addresses.map((a) => text(a, 200, 'address')).filter(Boolean);
   }
   if (b.promos !== undefined) set.promos = Boolean(b.promos);
+  if (b.emailUpdates !== undefined) set.emailUpdates = Boolean(b.emailUpdates);
   await Customer.updateOne({ phone: req.customer }, { $set: set }, { upsert: true });
   if (b.lang !== undefined) await setCustomerLang(req.customer, b.lang);
   res.json({ ok: true });
 }));
-app.post('/api/my/book', needCustomer, rateLimit({ windowMs: 60 * 60 * 1000, limit: lim(5), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
+app.post('/api/my/book', needAccount, rateLimit({ windowMs: 60 * 60 * 1000, limit: lim(5), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const b = req.body || {};
-  const c = await Customer.findOne({ phone: req.customer }).lean();
+  const phone = req.customer || req.account.claimPhone;
+  if (!phone) throw new InputError('Add your mobile number first');
+  const c = req.customer ? await Customer.findOne({ phone }).lean() : { name: req.account.name };
   const clientId = cleanClientId(b.clientId);
-  const found = await existingBooking(req.customer, clientId);
+  const found = await existingBooking(phone, clientId);
   if (found) return res.json({ jobNo: found.jobNo, slot: found.slot, duplicate: true });
   const { job, fresh } = await createBooking({
     jobNo: await nextJobNo(), type: 'pickup', source: 'customer', status: 'open', clientId,
-    customerName: text(b.name || c?.name, 60, 'your name', true), customerPhone: req.customer,
+    customerName: text(b.name || c?.name, 60, 'your name', true), customerPhone: phone, account: req.account?._id,
     address: text(b.address, 200, 'the pickup address', true), slot: text(b.slot, 60, 'time slot'), notes: text(b.notes, 200, 'notes'),
     history: [{ status: 'open', note: 'Booked by the customer in My account' }],
   });
@@ -1640,6 +1868,31 @@ app.post('/api/my/book', needCustomer, rateLimit({ windowMs: 60 * 60 * 1000, lim
   later(() => msg.pickup(job));
   later(() => msg.shop('pickup booking', job.jobNo, job.customerName, job.customerPhone, `${job.slot || 'earliest slot'} · ${job.address}${job.notes ? ` · ${job.notes}` : ''}`));
   res.status(201).json({ jobNo: job.jobNo, slot: job.slot });
+}));
+// "Bring it to my door": the customer asks for home delivery of an order still with the shop.
+app.post('/api/my/orders/:orderNo/deliver', needCustomer, custLimit, wrap(async (req, res) => {
+  const b = req.body || {};
+  const o = await Order.findOne({ customerPhone: req.customer, orderNo: String(req.params.orderNo), status: { $in: ['received', 'ready'] } }).lean();
+  if (!o) throw new InputError('This order cannot be delivered. Please call the shop.');
+  const address = text(b.address, 200, 'your address', true), slot = text(b.slot, 60, 'time slot');
+  if (await Job.exists({ order: o._id, type: 'delivery', status: { $in: ['open', 'assigned'] } })) throw new InputError('Home delivery is already booked for this order');
+  // One request per order, even when two taps arrive together: the id is the same for both.
+  const nth = await Job.countDocuments({ order: o._id, type: 'delivery', status: { $in: ['done', 'cancelled'] } });
+  const { job, fresh } = await createBooking({ jobNo: await nextJobNo(), type: 'delivery', source: 'customer', status: 'open', clientId: `deliver-${o._id}-${nth}`,
+    customerName: o.customerName, customerPhone: o.customerPhone, address, slot, order: o._id, orderNo: o.orderNo, account: req.account?._id,
+    history: [{ status: 'open', note: 'Asked for by the customer in My account' }] });
+  if (!fresh) throw new InputError('Home delivery is already booked for this order');
+  if (!o.address) await Order.updateOne({ _id: o._id }, { $set: { address } });
+  later(() => msg.shop('home delivery request', o.orderNo, o.customerName, o.customerPhone, `${slot || 'earliest slot'} · ${address}`));
+  res.status(201).json({ jobNo: job.jobNo, slot: job.slot });
+}));
+app.post('/api/my/bookings/:jobNo/cancel', needAccount, custLimit, wrap(async (req, res) => {
+  const mine = req.customer ? { customerPhone: req.customer } : { account: req.account._id };
+  const j = await Job.findOneAndUpdate({ ...mine, jobNo: String(req.params.jobNo), type: 'pickup', status: { $in: ['open', 'assigned'] } },
+    { $set: { status: 'cancelled' }, $push: { history: { status: 'cancelled', note: 'Cancelled by the customer' } } }, { new: true, lean: true });
+  if (!j) throw new InputError('This pickup is already done or cancelled');
+  later(() => msg.shop('pickup cancelled', j.jobNo, j.customerName, j.customerPhone, `${j.slot || 'earliest slot'} · ${j.address}`));
+  res.json({ jobNo: j.jobNo });
 }));
 async function saveFeedback(filter, rating, comment) {
   const r = Number(rating);
@@ -1694,7 +1947,7 @@ app.get('/api/system', needLogin, needOwner, wrap(async (req, res) => {
   const [errors, dbStats, waFailed, waSent, payFailed, unmatched, openIssues, audit7] = await Promise.all([
     ErrorLog.find({ at: { $gte: week } }).sort({ at: -1 }).limit(50).lean(),
     mongoose.connection.db.stats().catch(() => null),
-    Notice.find({ ok: false, at: { $gte: week }, error: { $not: /not set up|Test copy/ } }).sort({ at: -1 }).limit(20).lean(),
+    Notice.find({ ok: false, at: { $gte: week }, error: { $not: /not set up|Test copy/ } }).select('kind channel to phone ref error at').sort({ at: -1 }).limit(20).lean(),
     Notice.countDocuments({ ok: true, at: { $gte: week } }),
     PaymentEvent.countDocuments({ outcome: 'failed', at: { $gte: week } }),
     PaymentEvent.countDocuments({ outcome: 'unmatched' }),
@@ -1793,10 +2046,7 @@ app.get('/b/:token/pdf', wrap(async (req, res) => {
   const o = await findByToken(String(req.params.token));
   if (!o) return res.status(404).send('Bill not found');
   res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${o.orderNo}.pdf"`, 'Cache-Control': 'no-store' });
-  const lg = await Settings.findById('shop').select('+logo logoType').lean();
-  const sh = await shop();
-  const logo = lg?.logo ? Buffer.from(lg.logo.buffer || lg.logo) : isWashbae(sh) ? readFileSync(DEFAULT_LOGO) : null;
-  writeInvoicePdf({ ...o, grossPaise: o.grossPaise ?? o.totalPaise }, { ...sh, logo }, res);
+  writeInvoicePdf({ ...o, grossPaise: o.grossPaise ?? o.totalPaise }, await invoiceShop(), res);
 }));
 // ---------- online payments (Razorpay payment links) ----------
 // Records a gateway payment once, however many times Razorpay or the customer's browser reports it.
@@ -1990,7 +2240,7 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
 app.get('/app', wrap(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (req.user) return res.redirect(req.user.role === 'owner' ? '/#/dashboard' : '/#/new');
-  if (req.customer) return res.redirect('/my');
+  if (req.customer || req.account) return res.redirect('/my');
   const s = await shop();
   const lang = req.lang || 'en';
   const T = (x, v) => escapeHtml(tr(lang, x, v));
@@ -2010,13 +2260,14 @@ app.get('/privacy', wrap(async (req, res) => {
   <div class="card legal">
   <p>This policy covers the ${e(s.shopName)} app and website (washbae.onrender.com), run by ${e(s.shopName)}, a laundry business.</p>
   <h3>What we collect</h3>
-  <ul><li><b>Customers:</b> your name, mobile number, pickup and delivery addresses, your orders (items, prices, notes about your clothes), photos of your clothes if we take them at the counter to record stains or damage, payments, and any rating or comment you give.</li>
+  <ul><li><b>Customers:</b> your name, mobile number, email address (if you give one or sign in with email or Google), pickup and delivery addresses, your orders (items, prices, notes about your clothes), photos of your clothes if we take them at the counter to record stains or damage, payments, and any rating or comment you give.</li>
   <li><b>Staff:</b> name, role and the bills and tasks they handle.</li>
   <li><b>Technical:</b> a login cookie that keeps you signed in. We do not use advertising or tracking cookies and we do not collect location, contacts, the photos on your phone or device identifiers.</li></ul>
   <h3>Why we use it</h3>
   <p>To bill and track your laundry, collect and deliver it, send you order updates and receipts, take payments, answer questions, and keep the accounts the law requires. Offers are only sent if you leave "Send me offers" switched on.</p>
   <h3>Who we share it with</h3>
-  <ul><li>WhatsApp (Meta) and our SMS provider, to send you order messages and login codes.</li>
+  <ul><li>WhatsApp (Meta), our email provider (Brevo) and our SMS provider, to send you bills, order messages and login codes.</li>
+  <li>Google, only if you choose "Continue with Google". Google tells us your name and email address, nothing else.</li>
   <li>Razorpay, when you choose to pay online. Card and UPI details are entered on Razorpay's page; we never see or store them.</li>
   <li>Our hosting providers (Render and MongoDB Atlas), which store the data for us.</li></ul>
   <p>We never sell your data or share it for advertising.</p>
@@ -2036,19 +2287,24 @@ app.get('/delete-account', wrap(async (req, res) => {
   res.type('html').send(page(s, 'Delete your account', `<h1 style="margin:8px 0 4px">Delete your ${escapeHtml(s.shopName)} account</h1>
   <div class="card legal">
   <p>You can delete your customer account yourself in a minute:</p>
-  <ol><li>Open the ${escapeHtml(s.shopName)} app, or <a href="/my">log in here</a> with your mobile number.</li>
+  <ol><li>Open the ${escapeHtml(s.shopName)} app, or <a href="/my">log in here</a>.</li>
   <li>Scroll to <b>My details</b> and tap <b>Delete my account</b>.</li><li>Confirm. You are logged out straight away.</li></ol>
   <h3>What is deleted</h3><p>Your account, saved name and addresses, offer settings and any login codes.</p>
   <h3>What is kept</h3><p>Bills and payment records for orders you already placed are kept for as long as tax and accounting law requires (usually 8 years), then deleted. They are not used for marketing.</p>
   <p>Can't log in? Ask at the shop${s.phone ? ' or call ' + escapeHtml(s.phone) : ''} and we will delete it for you within 7 days.</p>
   </div>`, false, 'Account'));
 }));
-app.post('/api/my/delete', needCustomer, wrap(async (req, res) => {
+app.post('/api/my/delete', needAccount, wrap(async (req, res) => {
   const phone = req.customer;
-  await Promise.all([Customer.deleteOne({ phone }), Otp.deleteMany({ phone })]);
+  if (!phone) {
+    await Job.updateMany({ account: req.account._id, type: 'pickup', status: { $in: ['open', 'assigned'] } }, { $set: { status: 'cancelled' } });
+    await Account.deleteOne({ _id: req.account._id });
+    return res.clearCookie('wa', COOKIE).json({ ok: true });
+  }
+  await Promise.all([Customer.deleteOne({ phone }), Otp.deleteMany({ phone }), Account.deleteMany({ phone })]);
   // Open pickup requests are cancelled so nobody comes to the door.
   await Job.updateMany({ customerPhone: phone, type: 'pickup', status: { $in: ['open', 'assigned'] } }, { $set: { status: 'cancelled' } });
-  res.clearCookie('wc', COOKIE).json({ ok: true });
+  res.clearCookie('wc', COOKIE).clearCookie('wa', COOKIE).json({ ok: true });
 }));
 
 // The shop's uploaded logo, else the Washbae wordmark, else the name as text.
@@ -2095,7 +2351,7 @@ mongoose.connection.on('reconnected', () => console.error('Database reconnected'
 mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 15000, dbName: process.env.DB_NAME || undefined })
   .then(async () => {
     await Promise.all([Order.init(), Price.init(), User.init(), Job.init()]);
-    await Promise.all(['Expense', 'CashEntry', 'CashClose', 'ErrorLog', 'GarmentPhoto'].map((m) => mongoose.model(m).init()));
+    await Promise.all(['Expense', 'CashEntry', 'CashClose', 'ErrorLog', 'GarmentPhoto', 'Account'].map((m) => mongoose.model(m).init()));
     await shop();
     await ensureBuiltIns();
     await loadKeys();

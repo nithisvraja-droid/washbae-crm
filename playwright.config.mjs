@@ -31,6 +31,7 @@ export default defineConfig({
         MONGODB_URI: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017', DB_NAME: 'washbae_e2e',
         OWNER_PIN: '9999', STAFF_PIN: '1111', SHOP_NAME: 'Washbae',
         WA_TOKEN: 'test', WA_PHONE_ID: '100', RAZORPAY_KEY_ID: 'rzp_test_e2e', ...secrets,
+        BREVO_API_KEY: 'test', EMAIL_FROM: 'bills@washbae.test', GOOGLE_CLIENT_ID: 'e2e.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'test',
       } },
   ],
 });

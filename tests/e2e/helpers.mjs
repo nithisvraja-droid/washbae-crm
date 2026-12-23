@@ -41,3 +41,21 @@ export async function makeOrder(api, phone, name = 'E2E Customer') {
   expect(r.ok(), await r.text()).toBeTruthy();
   return r.json();
 }
+
+export const newEmail = (who = 'customer') => `${who}.${Date.now().toString(36)}${(seq++).toString(36)}@example.com`;
+/** Waits for an email the app sent (through the fake Brevo). */
+export async function waitForEmail(request, to, match) {
+  let found;
+  await expect.poll(async () => { found = (await (await request.get(`${FAKE}/_emails?to=${encodeURIComponent(to)}`)).json()).filter((m) => match.test(m.subject)).at(-1); return Boolean(found); }, { timeout: 15_000 }).toBe(true);
+  return found;
+}
+/** Logs the page in as a customer with an emailed code. */
+export async function emailLogin(page, request, email) {
+  await page.goto('/my');
+  await page.locator('#em').fill(email);
+  await page.locator('#emgo').click();
+  await expect(page.locator('#emcode')).toBeVisible();
+  const code = (await waitForEmail(request, email, /login code/)).subject.match(/\d{6}/)[0];
+  await page.locator('#emcode').fill(code);
+  await page.locator('#emgo').click();
+}

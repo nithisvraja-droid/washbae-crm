@@ -39,6 +39,7 @@ const settingsSchema = new Schema(
     machines: { type: [String], default: [] }, // e.g. "Washer 1", for machine usage reports
     autoWhatsApp: { type: Boolean, default: true }, // send automatic messages when the WhatsApp API is set up
     alertPhones: { type: [String], default: [] }, // shop numbers that get a WhatsApp alert for every booking, order and online payment
+    alertEmail: { type: String, default: '' }, // the same alerts by email
     secret: { type: String, select: false }, // signs login cookies; made once, kept in the database
     keys: { type: Schema.Types.Mixed, select: false, default: {} },
     backupKeyHash: { type: String, select: false }, // SHA-256 of the key the nightly backup job uses
@@ -170,6 +171,7 @@ const jobSchema = new Schema(
     slot: { type: String, default: '' }, // e.g. "Sat 19 Dec, 4–6 pm"
     notes: { type: String, default: '' },
     source: { type: String, enum: ['shop', 'customer'], default: 'shop' },
+    account: { type: Schema.Types.ObjectId, ref: 'Account' }, // the email login it was booked from
     status: { type: String, enum: ['open', 'assigned', 'done', 'cancelled'], default: 'open' },
     assignedTo: who,
     order: { type: Schema.Types.ObjectId, ref: 'Order' },
@@ -192,9 +194,22 @@ const customerSchema = new Schema(
     addresses: { type: [String], default: [] },
     promos: { type: Boolean, default: true }, // happy to get offers on WhatsApp
     lang: { type: String, enum: ['en', 'ta'] }, // language for pages and WhatsApp messages; empty = English
+    email: { type: String, default: '' }, // bills and updates also go here
+    emailUpdates: { type: Boolean, default: true },
     lastLoginAt: Date,
     remindedAt: Date, // last automatic payment reminder
   },
+  { timestamps: true }
+);
+
+customerSchema.index({ email: 1 });
+
+// A login by email or Google. It shows a customer's bills only once it is linked to their mobile number, and that needs
+// proof: a code sent to the number, a bill number, or staff confirming it at the counter. Until then the number the
+// person typed is only a claim (claimPhone).
+const accountSchema = new Schema(
+  { email: { type: String, required: true, unique: true }, name: { type: String, default: '' }, google: { type: Boolean, default: false },
+    phone: { type: String, index: true }, claimPhone: { type: String, index: true }, lastLoginAt: Date },
   { timestamps: true }
 );
 
@@ -204,8 +219,9 @@ otpSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 otpSchema.index({ phone: 1, createdAt: -1 });
 
 // Log of automatic WhatsApp messages, so the owner can see what went out. Kept 90 days.
-const noticeSchema = new Schema({ kind: String, phone: String, ref: String, ok: Boolean, error: String, at: { type: Date, default: Date.now } });
+const noticeSchema = new Schema({ kind: String, channel: { type: String, default: 'whatsapp' }, to: String, phone: String, ref: String, ok: Boolean, error: String, at: { type: Date, default: Date.now } });
 noticeSchema.index({ at: 1 }, { expireAfterSeconds: 90 * 86400 });
+noticeSchema.index({ ref: 1, at: 1 }); // messages shown on an order
 
 // ---------- accounts ----------
 const moneyOut = new Schema(
@@ -417,3 +433,4 @@ const photoSchema = new Schema({
 });
 photoSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 export const GarmentPhoto = model('GarmentPhoto', photoSchema);
+export const Account = model('Account', accountSchema);

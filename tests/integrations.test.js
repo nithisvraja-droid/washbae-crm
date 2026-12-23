@@ -15,7 +15,7 @@ const fake = (status, body, calls = []) => {
 
 test('everything is off until keys are set', async () => {
   clear();
-  assert.deepEqual(config(), { whatsapp: false, sms: false, payments: false, paymentsMode: '', webhook: false, templatesManaged: false });
+  assert.deepEqual(config(), { whatsapp: false, sms: false, payments: false, paymentsMode: '', webhook: false, templatesManaged: false, email: false, google: false });
   assert.equal(otpEnabled(), false);
 });
 

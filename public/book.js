@@ -1,4 +1,4 @@
-import { tr, dateText, pageLang, setPageLang } from '/i18n.js?v=1';
+import { tr, dateText, pageLang, setPageLang } from '/i18n.js?v=2';
 let lang = pageLang();
 const T = (x, v) => tr(lang, x, v);
 const $ = (s) => document.querySelector(s);

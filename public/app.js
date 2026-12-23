@@ -18,7 +18,7 @@ const STATUS = { received: 'In process', ready: 'Ready', delivered: 'Delivered',
 const STAGES = [['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['drying', 'Drying'], ['ironing', 'Ironing'], ['packing', 'Packing'], ['shelf', 'Shelf']];
 const STAGE_NAME = { received: 'Received', washing: 'Washing', drycleaning: 'Dry clean', drying: 'Drying', ironing: 'Ironing', packing: 'Packing', shelf: 'On shelf' };
 const MODES = ['cash', 'upi', 'card'];
-const blankDraft = () => ({ lang: '', photos: [], gstin: '', name: '', phone: '', adv: '', mode: 'cash', discount: '', address: '', notes: '', verified: false });
+const blankDraft = () => ({ email: '', link: '', lang: '', photos: [], gstin: '', name: '', phone: '', adv: '', mode: 'cash', discount: '', address: '', notes: '', verified: false });
 
 const state = {
   user: null, shop: {}, prices: null, group: null, cart: new Map(), draft: blankDraft(), fromJob: null,
@@ -389,6 +389,8 @@ async function newBill(arg) {
     <div class="card"><div class="ctitle">Customer</div>
       <div class="field"><label for="cphone">Mobile number</label><input id="cphone" type="tel" inputmode="numeric" maxlength="14" placeholder="10-digit mobile number" value="${esc(d.phone)}"></div>
       <div class="field" style="margin:0"><label for="cname">Customer name</label><input id="cname" type="text" autocomplete="off" maxlength="60" value="${esc(d.name)}"></div>
+      <div class="field" style="margin:12px 0 0"><label for="cemail">Email <span class="muted">(optional, the bill goes here too)</span></label><input id="cemail" type="email" autocomplete="off" autocapitalize="none" maxlength="120" placeholder="customer@gmail.com" value="${esc(d.email)}"></div>
+      <div id="claims"></div>
       ${state.shop.gstRate > 0 ? `<div class="field" style="margin:12px 0 0"><label for="cgstin">Customer GSTIN <span class="muted">(business customers only)</span></label><input id="cgstin" type="text" maxlength="15" autocapitalize="characters" placeholder="33ABCDE1234F1Z5" value="${esc(d.gstin || '')}"></div>` : ''}
       <div style="margin-top:12px"><label>Messages and bill link in</label>${seg('blang', [['en', 'English'], ['ta', 'தமிழ்']], d.lang || 'en')}</div>
       <p class="mono muted" id="known" style="font-size:12px;margin:8px 0 0"></p>
@@ -418,6 +420,7 @@ async function newBill(arg) {
     </aside></div>`;
 
   $('#cname').oninput = (e) => (d.name = e.target.value);
+  $('#cemail').oninput = (e) => (d.email = e.target.value.trim());
   $('#cgstin') && ($('#cgstin').oninput = (e) => (d.gstin = e.target.value.toUpperCase()));
   $('#cphone').oninput = (e) => {
     d.phone = e.target.value;
@@ -451,17 +454,32 @@ async function lookup(phone) {
   if (digits === lookupFor) return;
   lookupFor = digits;
   const c = await api(`/api/customers/lookup?phone=${digits}`).catch(() => null);
-  if (!c || !$('#known')) return;
-  $('#known').textContent = `Returning customer: ${c.name}`;
+  if (!$('#known')) return;
+  state.draft.link = '';
+  drawClaims(c?.claims || []);
+  if (!c) return;
+  if (c.name) $('#known').textContent = `Returning customer: ${c.name}`;
+  if (!state.draft.email && c.email) { state.draft.email = c.email; $('#cemail').value = c.email; }
   if (c.lang && !state.draft.langPicked) {
     state.draft.lang = c.lang;
     $$('#blang button').forEach((b) => b.classList.toggle('on', b.dataset.v === c.lang));
   }
-  if (!state.draft.name) {
+  if (!state.draft.name && c.name) {
     state.draft.name = c.name;
     $('#cname').value = c.name;
   }
   if (!state.draft.address) state.draft.address = c.address || '';
+}
+
+// A customer made an account by email and typed this mobile number. Only the person at the counter can confirm it is really theirs.
+function drawClaims(claims) {
+  $('#claims').innerHTML = claims.length ? `<div class="note" style="margin-top:12px"><b>Account waiting for this number</b><p style="margin:4px 0 8px">Ask the customer: “Is this your email?” Tick it only if they say yes. That login will then see all bills on this number.</p>
+    ${claims.map((a) => `<label class="mini" style="margin-top:4px"><input type="checkbox" data-claim="${esc(a.id)}" data-email="${esc(a.email)}"> ${esc(a.email)}${a.name ? ` · ${esc(a.name)}` : ''}</label>`).join('')}</div>` : '';
+  $$('[data-claim]').forEach((x) => (x.onchange = () => {
+    $$('[data-claim]').forEach((y) => { if (y !== x) y.checked = false; });
+    state.draft.link = x.checked ? x.dataset.claim : '';
+    if (x.checked && !state.draft.email) { state.draft.email = x.dataset.email; $('#cemail').value = x.dataset.email; }
+  }));
 }
 
 function drawItems(groups) {
@@ -501,11 +519,12 @@ async function saveBill() {
   const d = state.draft;
   if (d.phone.replace(/\D/g, '').length < 10) throw new Error('Enter a 10-digit mobile number');
   if (!d.name.trim()) throw new Error('Enter the customer name');
+  if (d.email && !/^[^\s@]+@[^\s@]+\.[^\s@.]{2,}$/.test(d.email)) throw new Error('That email does not look right. Fix it or leave it empty.');
   if (!d.clientId) d.clientId = newId();
   if (!d.savedAt) d.savedAt = new Date().toISOString();
   const body = {
     clientId: d.clientId, offlineAt: d.savedAt,
-    customerName: d.name, customerPhone: d.phone, customerGstin: d.gstin || '', address: d.address, discount: d.discount, notes: d.notes, verified: d.verified,
+    customerName: d.name, customerPhone: d.phone, customerGstin: d.gstin || '', customerEmail: d.email || undefined, linkAccount: d.link || undefined, address: d.address, discount: d.discount, notes: d.notes, verified: d.verified,
     items: [...state.cart].map(([code, qty]) => ({ code, qty })),
     payment: d.adv.trim() ? { amount: d.adv.trim(), mode: d.mode } : undefined,
     jobId: state.fromJob?._id, lang: d.langPicked ? d.lang : undefined,
@@ -640,6 +659,22 @@ function wireOrderPhotos(id, count) {
     act(async () => { await api(`/api/photos/${b.dataset.pdel}`, { method: 'DELETE' }); await drawOrderPhotos(id); });
   }));
 }
+const MSG_NAME = { order_received: 'Bill', processing: 'Work started', order_ready: 'Ready', out_for_delivery: 'Out for delivery', payment_receipt: 'Receipt', payment_reminder: 'Payment reminder', feedback_request: 'Rating request', order_delayed: 'Running late', pickup_confirmed: 'Pickup booked' };
+function messageList(o) {
+  const i = state.shop.integrations || {};
+  if (!i.whatsapp && !i.email) return `<p class="muted" style="margin:0;font-size:13.5px">Nothing is sent by itself yet. Use the WhatsApp button above${isOwner() ? ', or <a href="#/setup">connect WhatsApp or email</a>' : ''}.</p>`;
+  const rows = (o.messages || []).map((m) => `<div class="kv"><span>${esc(MSG_NAME[m.kind] || m.kind)} · ${m.channel === 'email' ? `Email to ${esc(m.to || '')}` : 'WhatsApp'}<br><small class="muted">${fmtTime(m.at)}${m.error ? ` · ${esc(m.error)}` : ''}</small></span><b style="color:${m.ok ? 'var(--ok)' : 'var(--warn)'}">${m.ok ? 'Sent' : 'Failed'}</b></div>`).join('');
+  return `${rows || '<p class="muted" style="margin:0;font-size:13.5px">Sending now. Open this bill again in a moment to check.</p>'}
+    ${o.status === 'cancelled' ? '' : `<button class="btn block" type="button" id="resend" style="margin-top:12px">${o.status === 'ready' ? 'Send "ready" again' : 'Send the bill again'}</button>`}`;
+}
+function wireMessages(o) {
+  if ($('#resend')) $('#resend').onclick = () => act(async () => {
+    const r = await api(`/api/orders/${o._id}/resend`, { method: 'POST' });
+    $('#msgs').innerHTML = messageList({ ...o, messages: r.messages });
+    wireMessages(o);
+    toast(r.messages.at(-1)?.ok ? 'Sent' : 'Could not send. See the reason in Messages.', !r.messages.at(-1)?.ok);
+  });
+}
 async function drawOrderPhotos(id) {
   const o = await api(`/api/orders/${id}`);
   if (!$('#ophotos')) return;
@@ -653,6 +688,8 @@ async function order(oid) {
   state.banner = null;
   setTimeout(() => {
     if ($('#prt')) $('#prt').onclick = () => printReceipt(receiptFromOrder(o));
+    if ($('#ptags')) $('#ptags').onclick = () => printTags(o);
+    wireMessages(o);
     wireOrderPhotos(o._id);
     if (state.printNext === o._id) { state.printNext = null; printReceipt(receiptFromOrder(o)); }
   }, 0);
@@ -686,7 +723,7 @@ async function order(oid) {
       ${o.status === 'cancelled' ? `<p class="mono" style="color:var(--warn);font-size:13px">Cancelled: ${esc(o.cancelReason || '')}</p>` : ''}
       <div class="actions">
         ${o.waFeedback && !o.feedback?.rating ? waBtn(o.waFeedback, 'Ask for a rating on WhatsApp') : b === 'saved' ? '' : waBtn(o.waBill, 'Send bill on WhatsApp')}
-        <div class="row"><button class="btn" id="prt">Print receipt</button><a class="btn" href="${esc(o.pdfUrl)}" target="_blank" rel="noopener">PDF bill</a><a class="btn" href="${esc(o.tagUrl)}">QR tag</a></div>
+        <div class="row"><button class="btn" id="prt">Print receipt</button><a class="btn" href="${esc(o.pdfUrl)}" target="_blank" rel="noopener">PDF bill</a>${printPrefs().method === 'system' ? `<a class="btn" href="${esc(o.tagUrl)}">QR tag</a>` : '<button class="btn" id="ptags">Print tags</button>'}</div>
         <div class="row"><button class="btn" id="copy">Copy link</button><a class="btn" href="${esc(o.billUrl)}" target="_blank" rel="noopener">Tracking page</a></div>
       </div>
     </div>
@@ -736,6 +773,8 @@ async function order(oid) {
     ${o.refunds?.length ? `<h2>Refunds</h2><div class="card">${o.refunds.map((r) => `<div class="kv"><span>${esc(r.refundNo)} · ${fmtTime(r.at)} · ${r.mode.toUpperCase()}${r.by?.name ? ` · ${esc(r.by.name)}` : ''}<br><small class="muted">${esc(r.reason || '')}</small></span><span>−${rupees(r.amountPaise)}</span></div>`).join('')}</div>` : ''}
     ${o.payments.length ? `<h2>Payments</h2><div class="card">${o.payments.map((p) => `<div class="kv"><span>${esc(p.receiptNo || '')} · ${fmtTime(p.at)} · ${p.mode.toUpperCase()}${p.by?.name ? ` · ${esc(p.by.name)}` : ''}</span><span>${rupees(p.amountPaise)}</span></div>`).join('')}
       ${o.waReceipt ? `<a class="link" href="${esc(o.waReceipt)}" target="_blank" rel="noopener">Send last receipt on WhatsApp</a>` : ''}</div>` : ''}
+    <h2>Messages</h2>
+    <div class="card" id="msgs">${messageList(o)}</div>
     <h2>History</h2>
     <div class="card"><ul class="timeline">
       ${o.history.map((h) => ({ at: h.at, t: historyText(h) }))
@@ -1259,6 +1298,9 @@ async function customer(phone) {
       <div class="tile"><div class="k">Rating</div><div class="v">${c.rating ? `${c.rating.toFixed(1)}★` : '—'}</div></div>
     </div>
     ${c.addresses.length ? `<h2>Addresses</h2><div class="card">${c.addresses.map((a) => `<div class="kv"><span>${esc(a)}</span><a class="link" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a)}" target="_blank" rel="noopener">Map</a></div>`).join('')}</div>` : ''}
+    <h2>Email</h2>
+    <div class="card"><div class="field" style="margin:0"><label for="cmail">Bills and updates go to</label><div class="row"><input id="cmail" type="email" maxlength="120" autocapitalize="none" placeholder="customer@gmail.com" value="${esc(c.email || '')}"><button class="btn" id="cmailGo" style="flex:none">Save</button></div></div>
+      ${(c.logins || []).length ? `<p class="muted" style="margin:10px 0 0;font-size:13px">Logs in with ${c.logins.map((l) => `${esc(l.email)}${l.google ? ' (Google)' : ''}`).join(', ')}</p>` : ''}${c.emailUpdates === false ? '<p class="muted" style="margin:10px 0 0;font-size:13px">This customer switched email updates off.</p>' : ''}</div>
     <h2>Language</h2>
     <div class="card"><label>Bill link and WhatsApp messages in</label>${seg('clang', [['en', 'English'], ['ta', 'தமிழ்']], c.lang)}</div>
     <p class="mono muted" style="font-size:12px">${c.promos ? 'Happy to get offers on WhatsApp' : 'Turned off offers'}</p>
@@ -1267,7 +1309,8 @@ async function customer(phone) {
     <div class="list">${c.orders.map((o) => `<a class="o" href="#/order/${o._id}"><div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${fmtDate(o.createdAt)}</span><span class="pill ${o.status}">${STATUS[o.status]}</span></div>
       <div class="l2"><span>${pieces(o)} pcs · ${rupees(o.totalPaise)}${o.feedback?.rating ? ` · <b style="color:var(--pink)">${'★'.repeat(o.feedback.rating)}</b>` : ''}</span>${o.balancePaise > 0 && o.status !== 'cancelled' ? `<span class="bal">${rupees(o.balancePaise)} due</span>` : ''}</div></a>`).join('') || '<p class="empty">No orders yet.</p>'}</div>`;
   bindSeg('clang', (lang) => act(async () => { await api(`/api/customers/${c.phone}`, { method: 'PATCH', body: { lang } }); toast(lang === 'ta' ? 'Messages will go in Tamil' : 'Messages will go in English'); }));
-  $('#billThem').onclick = () => { state.draft = { ...blankDraft(), name: c.name || '', phone: c.phone, address: c.addresses[0] || '' }; };
+  $('#cmailGo').onclick = () => act(async () => { await api(`/api/customers/${c.phone}`, { method: 'PATCH', body: { email: $('#cmail').value.trim() } }); toast('Email saved'); });
+  $('#billThem').onclick = () => { state.draft = { ...blankDraft(), email: c.email || '', name: c.name || '', phone: c.phone, address: c.addresses[0] || '' }; };
 }
 
 // ---------- owner: connect WhatsApp, payments and SMS (no Render, no code) ----------
@@ -1281,9 +1324,40 @@ async function setup() {
   const steps = (list) => `<ol class="steps">${list.map((x) => `<li>${x}</li>`).join('')}</ol>`;
   view.innerHTML = `
     <h1>connect <b class="p">apps</b></h1>
-    <p class="kicker">WhatsApp messages, login codes and online payments · about 1 hour, once</p>
+    <p class="kicker">Bills by email and WhatsApp, customer logins and online payments. Set up once; start with email, it takes about 10 minutes.</p>
 
-    <h2>1 · WhatsApp ${status(v.config.whatsapp, 'Off')}</h2>
+    <h2>1 · Email ${status(v.config.email, 'Off')}</h2>
+    <div class="card">
+      <details ${v.config.email ? '' : 'open'}><summary style="cursor:pointer;font-size:13.5px"><b>How to get these (step by step)</b></summary>
+      ${steps([
+        'Sign up free at <a href="https://app.brevo.com/account/register" target="_blank" rel="noopener">brevo.com</a> with the shop\'s email. The free plan sends 300 emails a day.',
+        'Brevo → Settings → <b>Senders, domains &amp; dedicated IPs</b> → <b>Add a sender</b>: name “Washbae” and the shop\'s email. Confirm it with the code Brevo emails you.',
+        'Brevo → Settings → <b>SMTP &amp; API</b> → <b>API keys</b> → <b>Generate a new API key</b>. Copy it (starts with xkeysib-).',
+        'Paste both below, tap <b>Save</b>, then <b>Send test</b>. If it lands in spam, that is normal for a Gmail sender. After you buy a domain, add it under Domains in Brevo and use an address like bills@yourdomain.',
+      ])}</details>
+      <div class="row">${field('BREVO_API_KEY', 'Brevo API key', 'xkeysib-…', true)}${field('EMAIL_FROM', 'Sender email', 'shop@gmail.com')}</div>
+      <button class="btn primary block" data-save="BREVO_API_KEY,EMAIL_FROM">Save email</button>
+      ${v.config.email ? `<div class="row" style="margin-top:12px"><input id="testEmail" type="email" maxlength="120" placeholder="Your email, for a test" aria-label="Email for test message"><button class="btn" id="emTest" style="flex:none">Send test</button></div>` : ''}
+      <p class="muted" style="font-size:12.5px;margin:12px 0 0">When this is on, customers can make an account with any email address, and every bill, "ready" and receipt message is also emailed with the PDF bill.</p>
+    </div>
+
+    <h2>2 · Continue with Google ${status(v.config.google, 'Off')}</h2>
+    <div class="card">
+      <details ${v.config.google ? '' : 'open'}><summary style="cursor:pointer;font-size:13.5px"><b>How to get these (step by step)</b></summary>
+      ${steps([
+        'Open <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Google Cloud → Google Auth Platform</a> with the shop\'s Gmail. Create a project called “Washbae”. It is free.',
+        `Fill in <b>Branding</b>: app name Washbae, the shop\'s email, home page <b>${esc(v.site)}</b>, privacy policy <b>${esc(v.site)}/privacy</b>. Under <b>Audience</b> choose External, then <b>Publish app</b>.`,
+        '<b>Clients</b> → <b>Create client</b> → <b>Web application</b>. Under <b>Authorised redirect URIs</b>, add the address shown below exactly.',
+        'Copy the <b>Client ID</b> and <b>Client secret</b> into the boxes below and tap <b>Save</b>.',
+      ])}</details>
+      <div class="kv"><span>Redirect address</span><button class="link" data-copy="${esc(v.googleRedirect)}">Copy</button></div>
+      <p class="mono" style="font-size:12px;word-break:break-all;margin:0 0 12px">${esc(v.googleRedirect)}</p>
+      <div class="row">${field('GOOGLE_CLIENT_ID', 'Client ID', '…apps.googleusercontent.com')}${field('GOOGLE_CLIENT_SECRET', 'Client secret', 'GOCSPX-…', true)}</div>
+      <button class="btn primary block" data-save="GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET">Save Google</button>
+      ${v.config.google ? '<p class="muted" style="font-size:12.5px;margin:12px 0 0">To check it: log out of the customer page and tap Continue with Google.</p>' : ''}
+    </div>
+
+    <h2>3 · WhatsApp ${status(v.config.whatsapp, 'Off')}</h2>
     <div class="card">
       <details ${v.config.whatsapp ? '' : 'open'}><summary class="mono" style="cursor:pointer;font-size:13px"><b>How to get these (step by step)</b></summary>
       ${steps([
@@ -1307,7 +1381,7 @@ async function setup() {
       <div class="row" style="margin-top:10px"><button class="btn black" id="tplCreate">Create message templates</button><button class="btn" id="tplCheck">Check approval</button></div>` : ''}
     </div>
 
-    <h2>2 · Online payments ${status(v.config.payments, 'Off')}</h2>
+    <h2>4 · Online payments ${status(v.config.payments, 'Off')}</h2>
     <div class="card">
       <details ${v.config.payments ? '' : 'open'}><summary class="mono" style="cursor:pointer;font-size:13px"><b>How to get these (step by step)</b></summary>
       ${steps([
@@ -1325,7 +1399,7 @@ async function setup() {
       ${v.config.payments ? '<button class="btn block" id="rzpTest" style="margin-top:12px">Test keys</button>' : ''}
     </div>
 
-    <h2>3 · SMS login codes <span class="muted">(optional)</span> ${status(v.config.sms, 'Off')}</h2>
+    <h2>5 · SMS login codes <span class="muted">(optional)</span> ${status(v.config.sms, 'Off')}</h2>
     <div class="card">
       <p class="mono muted" style="font-size:12px;margin:0 0 10px">Not needed if WhatsApp is on: login codes go by WhatsApp. SMS is a backup. It needs MSG91 plus DLT registration (TRAI rule), which takes a few days.</p>
       <div class="row">${field('MSG91_AUTH_KEY', 'MSG91 auth key', '••••', true)}${field('MSG91_OTP_TEMPLATE_ID', 'OTP template ID', '64f…')}</div>
@@ -1352,6 +1426,10 @@ async function setup() {
   $('#waTest') && ($('#waTest').onclick = () => act(async () => {
     await api('/api/setup/whatsapp/test', { method: 'POST', body: { phone: $('#testPhone').value } });
     toast('Test sent. Check WhatsApp on that phone.');
+  }));
+  $('#emTest') && ($('#emTest').onclick = () => act(async () => {
+    await api('/api/setup/email/test', { method: 'POST', body: { email: $('#testEmail').value } });
+    toast('Test sent. Check the inbox and spam.');
   }));
   $('#rzpTest') && ($('#rzpTest').onclick = () => act(async () => {
     const r = await api('/api/setup/razorpay/test', { method: 'POST' });
@@ -1478,6 +1556,7 @@ async function settings() {
       <div class="row"><div class="field"><label for="srate">GST rate</label><select id="srate">${[0, 5, 12, 18].map((r) => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r ? `${r}%` : 'No GST'}</option>`).join('')}</select></div>
         <div class="field"><label for="sincl">Prices</label><select id="sincl"><option value="1" ${s.gstInclusive !== false ? 'selected' : ''}>Include GST</option><option value="0" ${s.gstInclusive === false ? 'selected' : ''}>GST added on top</option></select></div></div>
       <div class="field"><label for="salert">Alert numbers (WhatsApp, up to 3, comma separated)</label><input id="salert" type="text" inputmode="tel" maxlength="60" placeholder="98429 27474" value="${esc((s.alertPhones || []).join(', '))}"></div>
+      <div class="field"><label for="semail">Alert email (every booking, order and online payment)</label><input id="semail" type="email" maxlength="120" autocapitalize="none" placeholder="shop@gmail.com" value="${esc(s.alertEmail || '')}"></div>
       <p class="mono muted" style="font-size:11px;margin:-6px 0 12px">These numbers get a WhatsApp alert for every new pickup booking, bill and online payment.</p>
       <div class="field"><label for="smach">Machines (comma separated, for usage tracking)</label><input id="smach" type="text" maxlength="400" placeholder="Washer 1, Washer 2, Dry clean machine" value="${esc((s.machines || []).join(', '))}"></div>
       <div class="field"><label for="sfoot">Bill footer</label><input id="sfoot" type="text" maxlength="200" value="${esc(s.billFooter)}"></div>
@@ -1504,7 +1583,7 @@ async function settings() {
     act(async () => {
       state.shop = await api('/api/settings', { method: 'PATCH', body: {
         shopName: $('#sname').value, address: $('#saddr').value, phone: $('#sphone').value, upiId: $('#supi').value,
-        gstin: $('#sgstin').value, gstRate: Number($('#srate').value), gstInclusive: $('#sincl').value === '1', billFooter: $('#sfoot').value, machines: $('#smach').value, alertPhones: $('#salert').value,
+        gstin: $('#sgstin').value, gstRate: Number($('#srate').value), gstInclusive: $('#sincl').value === '1', billFooter: $('#sfoot').value, machines: $('#smach').value, alertPhones: $('#salert').value, alertEmail: $('#semail').value.trim(),
         racks: $('#sracks').value, perRack: Number($('#sper').value),
       } });
       state.prices = null;
@@ -1803,8 +1882,10 @@ async function golive() {
       ['backup', 'A nightly backup has run', g.done.backupKey ? 'Runs at 3 am. To run it now: GitHub, Actions, Nightly backup, Run workflow.' : 'Starts once the key is in GitHub.', '#/system', 'System health'],
     ]],
     ['So customers hear from you and can pay', [
+      ['email', 'Email connected', 'Customers can make an account, and every bill is emailed to them. About 10 minutes, free.', '#/setup', 'Connect'],
+      ['google', 'Continue with Google', 'One-tap login for customers. Free.', '#/setup', 'Connect'],
       ['whatsapp', 'WhatsApp connected', 'Bills, "ready" messages and login codes go by themselves, in Tamil or English.', '#/setup', 'Connect'],
-      ['alerts', 'Alert numbers', 'Who gets a message when a pickup is booked.', '#/settings', 'Settings'],
+      ['alerts', 'Booking alerts', 'An alert email or number, so you hear about every pickup booking. Works once email or WhatsApp is connected.', '#/settings', 'Settings'],
       ['upi', 'UPI ID', 'Puts a "Pay by UPI" button on every bill.', '#/settings', 'Settings'],
       ['razorpay', 'Razorpay in live mode', g.info.paymentsMode === 'test' ? 'Connected with test keys. Swap in the live keys when Razorpay approves the account.' : 'Cards and UPI, with the bill marked paid by itself.', '#/setup', 'Connect'],
       ['books', 'Opening cash and bank balance', 'Needed before the cash book and Tally export are right.', '#/books/setup', 'Books setup'],
@@ -2219,7 +2300,7 @@ async function queued(arg) {
 }
 
 // ---------- receipts for thermal printers (58 / 80 mm) ----------
-const printPrefs = () => ({ width: 58, method: 'system', auto: false, qr: true, ...store.get('wb-printer', {}) });
+const printPrefs = () => ({ width: 58, method: 'system', auto: false, qr: true, copies: 1, ...store.get('wb-printer', {}) });
 function receiptFromOrder(o) {
   const s = state.shop;
   return {
@@ -2228,6 +2309,7 @@ function receiptFromOrder(o) {
     customer: o.customerName, phone: o.customerPhone, custGstin: o.customerGstin,
     items: o.items.map((i) => ({ name: i.name, qty: i.qty, unitPaise: i.unitPaise, linePaise: i.linePaise })),
     grossPaise: o.grossPaise ?? o.totalPaise, discountPaise: o.discountPaise || 0, gstRate: o.gstRate || 0, taxablePaise: o.taxablePaise, cgstPaise: o.cgstPaise || 0, sgstPaise: o.sgstPaise || 0,
+    pieces: pieces(o), paidBy: [...new Set((o.payments || []).map((p) => p.mode.toUpperCase()))].join('+'), staff: o.createdBy?.name, notes: o.notes,
     totalPaise: o.totalPaise, paidPaise: o.paidPaise || 0, balancePaise: o.balancePaise, due: o.dueDate, link: o.billUrl, foot: s.billFooter || '',
   };
 }
@@ -2253,6 +2335,7 @@ function receiptLines(r, cols) {
   r.head.forEach((h) => wrapWords(h).forEach((x) => center(x)));
   rule();
   center(r.title, { bold: true });
+  if (r.copy) center(r.copy);
   lr(`No: ${r.no}`, '', { bold: true });
   L.push({ t: asc(dt(r.date)) });
   L.push({ t: asc(`${r.customer}  ${r.phone || ''}`).slice(0, cols) });
@@ -2264,9 +2347,12 @@ function receiptLines(r, cols) {
   if (r.gstRate && r.taxablePaise != null) { lr('Taxable value', rs(r.taxablePaise)); lr(`CGST ${r.gstRate / 2}%`, rs(r.cgstPaise)); lr(`SGST ${r.gstRate / 2}%`, rs(r.sgstPaise)); }
   else if (r.gstPaiseTotal) lr(`incl. GST ${r.gstRate}%`, rs(r.gstPaiseTotal));
   lr('TOTAL', rs(r.totalPaise), { bold: true });
-  if (r.paidPaise) lr('Paid', rs(r.paidPaise));
+  if (r.pieces) lr('Pieces', String(r.pieces));
+  if (r.paidPaise) lr(`Paid${r.paidBy ? ` (${r.paidBy})` : ''}`, rs(r.paidPaise));
   lr('Balance', rs(r.balancePaise), { bold: true });
-  if (r.due) L.push({ t: asc(`Ready by: ${fmtDate(r.due)}`) });
+  if (r.due) L.push({ t: asc(`Ready by: ${fmtDate(r.due)}`), bold: true });
+  if (r.notes) wrapWords(`Notes: ${r.notes}`).forEach((x) => L.push({ t: x }));
+  if (r.staff) L.push({ t: asc(`Billed by: ${r.staff}`).slice(0, cols) });
   rule();
   if (r.foot) wrapWords(r.foot).forEach((x) => center(x));
   return L;
@@ -2282,51 +2368,140 @@ function escpos(r, prefs) {
   }
   out.push(0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00);
   if (prefs.qr && r.link) {
-    const data = [...asc(r.link)].map((c) => c.charCodeAt(0));
-    const len = data.length + 3;
-    out.push(0x1b, 0x61, 1);
-    out.push(0x1d, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00); // QR model 2
-    out.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, prefs.width === 80 ? 6 : 5); // module size
-    out.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31); // error correction M
-    out.push(0x1d, 0x28, 0x6b, len & 0xff, len >> 8, 0x31, 0x50, 0x30, ...data);
-    out.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30);
+    out.push(0x1b, 0x61, 1, ...qrBytes(r.link, prefs.width === 80 ? 6 : 5));
     out.push(0x0a);
     bytes('Scan to track your order');
     out.push(0x0a);
   }
-  out.push(0x1b, 0x64, 0x04, 0x1d, 0x56, 0x42, 0x00); // feed and cut (printers without a cutter ignore it)
-  let bin = '';
-  for (let i = 0; i < out.length; i += 1) bin += String.fromCharCode(out[i]);
-  return btoa(bin);
+  out.push(...CUT);
+  return out;
 }
+const CUT = [0x1b, 0x64, 0x04, 0x1d, 0x56, 0x42, 0x00]; // feed and cut (printers without a cutter ignore it)
+const qrBytes = (text, size) => {
+  const data = [...asc(text)].map((c) => c.charCodeAt(0));
+  const len = data.length + 3;
+  return [0x1d, 0x28, 0x6b, 4, 0, 0x31, 0x41, 0x32, 0, 0x1d, 0x28, 0x6b, 3, 0, 0x31, 0x43, size, 0x1d, 0x28, 0x6b, 3, 0, 0x31, 0x45, 0x31,
+    0x1d, 0x28, 0x6b, len & 0xff, len >> 8, 0x31, 0x50, 0x30, ...data, 0x1d, 0x28, 0x6b, 3, 0, 0x31, 0x51, 0x30];
+};
+/** One small tag per piece for the receipt printer: bill number, name, garment, "piece 3 of 8", ready date and a code to scan. */
+function tagBytes(o, width) {
+  const cols = width === 80 ? 48 : 32;
+  const all = o.items.flatMap((i) => Array.from({ length: i.qty }, () => i.name));
+  const out = [0x1b, 0x40, 0x1b, 0x74, 0x00];
+  const line = (t, big, bold) => { out.push(0x1b, 0x45, bold ? 1 : 0, 0x1d, 0x21, big ? 0x11 : 0); for (const ch of asc(t).slice(0, big ? Math.floor(cols / 2) : cols)) out.push(ch.charCodeAt(0)); out.push(0x0a); };
+  out.push(0x1b, 0x61, 1);
+  all.forEach((name, i) => {
+    line(o.orderNo, true, true);
+    line(o.customerName, false, true);
+    line(name);
+    line(`Piece ${i + 1} of ${all.length}   Ready ${fmtDate(o.dueDate)}`);
+    out.push(0x1d, 0x21, 0, ...qrBytes(`${location.origin}/#/order/${o._id}`, 4), 0x0a, ...CUT);
+  });
+  return out;
+}
+
+// ---------- printers connected straight to this phone or computer (no extra app) ----------
+// Bluetooth LE and USB receipt printers. Classic-Bluetooth-only printers cannot be reached from a browser: those use RawBT.
+const BLE_SERVICES = ['000018f0-0000-1000-8000-00805f9b34fb', '0000ff00-0000-1000-8000-00805f9b34fb', '0000ffe0-0000-1000-8000-00805f9b34fb', '0000fee7-0000-1000-8000-00805f9b34fb',
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455', 'e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+const printer = { ble: null, bleChar: null, usb: null, usbOut: null };
+const canBle = () => 'bluetooth' in navigator;
+const canUsb = () => 'usb' in navigator;
+async function openBle(ask) {
+  if (printer.bleChar && printer.ble?.gatt?.connected) return;
+  if (!printer.ble && navigator.bluetooth.getDevices) printer.ble = (await navigator.bluetooth.getDevices().catch(() => []))[0] || null;
+  if (!printer.ble || ask) {
+    if (!ask) throw new Error('Connect the printer first: Settings, Printer on this device');
+    printer.ble = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BLE_SERVICES });
+  }
+  const gatt = await printer.ble.gatt.connect();
+  printer.bleChar = null;
+  for (const sv of await gatt.getPrimaryServices()) {
+    const ch = (await sv.getCharacteristics().catch(() => [])).find((c) => c.properties.write || c.properties.writeWithoutResponse);
+    if (ch) { printer.bleChar = ch; break; }
+  }
+  if (!printer.bleChar) { gatt.disconnect(); printer.ble = null; throw new Error('This device does not take print jobs. If it is your printer, use the RawBT app instead.'); }
+}
+async function openUsb(ask) {
+  if (printer.usb?.opened && printer.usbOut) return;
+  const has = (d) => d.configurations.some((c) => c.interfaces.some((i) => i.alternates.some((a) => a.interfaceClass === 7)));
+  printer.usb = ask ? await navigator.usb.requestDevice({ filters: [{ classCode: 7 }] }) : (await navigator.usb.getDevices()).find(has);
+  if (!printer.usb) throw new Error('Connect the printer first: Settings, Printer on this device');
+  const d = printer.usb;
+  await d.open();
+  if (!d.configuration) await d.selectConfiguration(1);
+  const itf = d.configuration.interfaces.find((i) => i.alternates.some((a) => a.interfaceClass === 7));
+  await d.claimInterface(itf.interfaceNumber);
+  printer.usbOut = itf.alternates.find((a) => a.interfaceClass === 7).endpoints.find((e) => e.direction === 'out').endpointNumber;
+}
+let printing = Promise.resolve();
+/** Sends raw bytes to the printer. Jobs wait for each other, so two bills never mix on one strip of paper. */
+function sendToPrinter(bytes, method, ask = false) {
+  const job = async () => {
+    const data = new Uint8Array(bytes);
+    if (method === 'usb') {
+      await openUsb(ask);
+      for (let i = 0; i < data.length; i += 4096) await printer.usb.transferOut(printer.usbOut, data.slice(i, i + 4096));
+      return;
+    }
+    await openBle(ask);
+    const ch = printer.bleChar;
+    const size = ch.properties.write ? 180 : 20;
+    for (let i = 0; i < data.length; i += size) {
+      const part = data.slice(i, i + size);
+      if (ch.properties.write) await ch.writeValueWithResponse(part); else { await ch.writeValueWithoutResponse(part); await new Promise((ok) => setTimeout(ok, 12)); }
+    }
+  };
+  const run = printing.then(job);
+  printing = run.catch(() => {});
+  return run;
+}
+const toBase64 = (bytes) => { let bin = ''; for (const b of bytes) bin += String.fromCharCode(b); return btoa(bin); };
+function sendRaw(bytes, prefs) {
+  if (prefs.method === 'rawbt') { location.href = `intent:base64,${toBase64(bytes)}#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;`; return; }
+  sendToPrinter(bytes, prefs.method).then(() => toast('Sent to the printer')).catch((e) => toast(`Not printed: ${e.message}. The bill is saved; tap Print receipt to try again.`, true));
+}
+const printTags = (o) => sendRaw(tagBytes(o, printPrefs().width), printPrefs());
+
 function printReceipt(r) {
   const prefs = printPrefs();
-  if (prefs.method === 'rawbt') {
-    location.href = `intent:base64,${escpos(r, prefs)}#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;`;
-    return;
-  }
+  const copies = prefs.copies === 2 && !r.provisional ? [{ ...r, copy: 'Customer copy' }, { ...r, copy: 'Shop copy' }] : [r];
+  if (prefs.method !== 'system') return sendRaw(copies.flatMap((c) => escpos(c, prefs)), prefs);
   // Any printer the phone or computer knows (Android print service, RawBT as a print service, USB thermal printer driver).
   const cols = prefs.width === 80 ? 48 : 32;
   let area = $('#printArea');
   if (!area) { area = Object.assign(document.createElement('div'), { id: 'printArea' }); document.body.append(area); }
-  area.innerHTML = `<style>@page { size: ${prefs.width}mm auto; margin: 2mm; }</style><div class="rcpt w${prefs.width}">${receiptLines(r, cols).map((l) => `<div class="${l.center ? 'c' : ''} ${l.bold ? 'b' : ''} ${l.big ? 'big' : ''}">${esc(l.t)}</div>`).join('')}${r.link ? `<div class="c small">${esc(r.link)}</div>` : ''}</div>`;
+  area.innerHTML = `<style>@page { size: ${prefs.width}mm auto; margin: 2mm; }</style>${copies.map((c, n) => `<div class="rcpt w${prefs.width}"${n ? ' style="break-before:page"' : ''}>${receiptLines(c, cols).map((l) => `<div class="${l.center ? 'c' : ''} ${l.bold ? 'b' : ''} ${l.big ? 'big' : ''}">${esc(l.t)}</div>`).join('')}${c.link ? `<div class="c small">${esc(c.link)}</div>` : ''}</div>`).join('')}`;
   setTimeout(() => window.print(), 50);
 }
 function printerCard() {
   const p = printPrefs();
   return `<h2>Printer on this device</h2>
     <div class="card">
-      <div class="row"><div><label>Paper width</label>${seg('pw', [['58', '58 mm'], ['80', '80 mm']], String(p.width))}</div><div><label>Print with</label>${seg('pm', [['system', 'Phone / PC printing'], ['rawbt', 'RawBT app']], p.method)}</div></div>
+      <div class="row"><div><label>Paper width</label>${seg('pw', [['58', '58 mm'], ['80', '80 mm']], String(p.width))}</div><div><label>Copies</label>${seg('pcop', [['1', 'One copy'], ['2', 'Customer + shop']], String(p.copies))}</div></div>
+      <div style="margin-top:12px"><label for="pm">How this device prints</label><select id="pm">${[['system', 'Phone or computer printing (any installed printer)'], ...(canUsb() ? [['usb', 'USB receipt printer, direct']] : []), ...(canBle() ? [['ble', 'Bluetooth receipt printer, direct']] : []), ['rawbt', 'RawBT app (Android, any Bluetooth printer)']]
+        .map(([k, t]) => `<option value="${k}" ${p.method === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <button class="btn black block ${['usb', 'ble'].includes(p.method) ? '' : 'hidden'}" id="pconn" type="button" style="margin-top:12px">Connect the printer</button>
+      <p id="phelp" class="muted" style="font-size:13px;margin:10px 0 0"></p>
       <label class="mini" style="margin-top:12px"><input type="checkbox" id="pauto" ${p.auto ? 'checked' : ''}> Print a receipt as soon as a bill is saved</label>
-      <label class="mini" style="margin-top:6px"><input type="checkbox" id="pqr" ${p.qr ? 'checked' : ''}> Print a QR code to track the order (RawBT)</label>
+      <label class="mini" style="margin-top:6px"><input type="checkbox" id="pqr" ${p.qr ? 'checked' : ''}> Print a QR code to track the order</label>
       <button class="btn block" id="ptest" style="margin-top:12px">Print a test receipt</button>
-      <p class="mono muted" style="font-size:12px;margin:8px 0 0">Bluetooth thermal printer on Android: install the free RawBT app, pair the printer in it once, then choose "RawBT app" here for one-tap printing. "Phone / PC printing" works with any printer set up on the device.</p>
     </div>`;
 }
 function wirePrinterCard() {
   const save = (patch) => store.set('wb-printer', { ...printPrefs(), ...patch });
   bindPick('pw', (v) => save({ width: Number(v) }));
-  bindPick('pm', (v) => save({ method: v }));
+  bindPick('pcop', (v) => save({ copies: Number(v) }));
+  const HELP = {
+    system: 'Uses the printer already set up on this phone or computer. A print window opens for each bill.',
+    usb: 'Plug the receipt printer into this computer, or into the phone with an OTG cable, then connect it once. On Windows, if it will not connect, choose "Phone or computer printing" instead.',
+    ble: 'Switch the printer on and connect it once. If your printer is not in the list or refuses, it is an older Bluetooth type: use RawBT instead.',
+    rawbt: 'Install the free RawBT app from the Play Store and pair your printer inside it once. After that, bills print with one tap.',
+  };
+  const show = () => { const m = printPrefs().method; $('#phelp').textContent = HELP[m]; $('#pconn').classList.toggle('hidden', !['usb', 'ble'].includes(m)); };
+  show();
+  $('#pm').onchange = (e) => { save({ method: e.target.value }); show(); };
+  $('#pconn').onclick = () => act(async () => { const m = printPrefs().method; await sendToPrinter([0x1b, 0x40], m, true); toast('Printer connected. Print a test receipt now.'); });
   $('#pauto').onchange = (e) => save({ auto: e.target.checked });
   $('#pqr').onchange = (e) => save({ qr: e.target.checked });
   $('#ptest').onclick = () => printReceipt({
@@ -2364,7 +2539,7 @@ async function system() {
       <button class="btn ${s.backupKey ? 'ghost' : 'black'} block" id="mkKey">${s.backupKey ? 'Create a new backup key (the old one stops working)' : 'Create backup key'}</button>
       <a class="btn ghost block" href="/api/export/backup.json" style="margin-top:8px">Download a backup now</a>
     </div>
-    ${s.whatsapp.recentFailures.length ? `<h2>WhatsApp messages that failed</h2><div class="card">${s.whatsapp.recentFailures.map((n) => `<div class="kv"><span>${fmtTime(n.at)} · ${esc(n.kind)} · ${esc(n.phone || '')}<br><small class="muted">${esc(n.error || '')}</small></span><span>${esc(n.ref || '')}</span></div>`).join('')}</div>` : ''}
+    ${s.whatsapp.recentFailures.length ? `<h2>Messages that failed</h2><div class="card">${s.whatsapp.recentFailures.map((n) => `<div class="kv"><span>${fmtTime(n.at)} · ${n.channel === 'email' ? 'Email' : 'WhatsApp'} · ${esc(n.kind)} · ${esc(n.to || n.phone || '')}<br><small class="muted">${esc(n.error || '')}</small></span><span>${esc(n.ref || '')}</span></div>`).join('')}</div>` : ''}
     <h2>Slowest parts of the app</h2>
     <div class="card">${s.speed.routes.length ? `<table class="tbl"><tr><th>What</th><th class="r">Calls</th><th class="r">Typical</th><th class="r">Slow 5%</th><th class="r">Errors</th></tr>${s.speed.routes.map((r) => `<tr><td class="mono" style="font-size:12px">${esc(r.route)}</td><td class="r">${r.calls}</td><td class="r">${r.p50} ms</td><td class="r">${r.p95} ms</td><td class="r">${r.errors}</td></tr>`).join('')}</table>
       <p class="mono muted" style="font-size:12px;margin:8px 0 0">Since the server last started (${fmtTime(s.speed.since)}). On the free plan the first request after a quiet spell is slow while the server wakes up.</p>` : none('No calls yet since the server started.')}</div>

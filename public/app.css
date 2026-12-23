@@ -697,3 +697,4 @@ body.staging .top { top: 22px; }
 #freshBox summary { list-style: none; display: inline-flex; }
 #freshBox summary::-webkit-details-marker { display: none; }
 @media (max-width: 1099px) { .pos-side { margin-top: 12px; } }
+.note { border: 1px solid var(--pink); border-radius: 12px; padding: 12px 14px; font-size: 14px; }
