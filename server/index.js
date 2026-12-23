@@ -2095,7 +2095,7 @@ mongoose.connection.on('reconnected', () => console.error('Database reconnected'
 mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 15000, dbName: process.env.DB_NAME || undefined })
   .then(async () => {
     await Promise.all([Order.init(), Price.init(), User.init(), Job.init()]);
-    await Promise.all(['Expense', 'CashEntry', 'CashClose', 'ErrorLog'].map((m) => mongoose.model(m).init()));
+    await Promise.all(['Expense', 'CashEntry', 'CashClose', 'ErrorLog', 'GarmentPhoto'].map((m) => mongoose.model(m).init()));
     await shop();
     await ensureBuiltIns();
     await loadKeys();
