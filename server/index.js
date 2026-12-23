@@ -2035,7 +2035,6 @@ app.post('/api/issues/:id', needLogin, wrap(async (req, res) => {
 }));
 
 mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, resetShop: () => { shopCache = null; } });
-app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 // ---------- public bill + live tracking page (the WhatsApp link) ----------
 const STAGE_LABEL = { received: 'Received', washing: 'Washing', drycleaning: 'Dry cleaning', drying: 'Drying', ironing: 'Ironing', packing: 'Packing', shelf: 'Ready' };
@@ -2320,6 +2319,9 @@ function page(s, title, body, refresh = false, label = 'Bill &amp; tracking', la
 ${refresh ? '<script src="/live.js?v=2" defer></script>' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png?v=3"><link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=3"><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=12"></head>
 <body><main class="bill"><div class="brand">${brandMark(s)}<i>${label}</i>${sw}</div>${body}${s.hours ? `<p class="mono small foot">${escapeHtml(tr(L, 'Open {hours}', { hours: s.hours }))}</p>` : ''}</main></body></html>`;
 }
+
+// Anything under /api that no route above answered. Keep this after every /api route.
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 // Code and pages are re-checked on every load (cheap 304s), so phones always get the newest version; fonts and icons are cached.
 app.use(express.static(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public'), {
