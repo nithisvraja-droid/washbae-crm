@@ -112,8 +112,9 @@ test('home delivery is booked once, pickups can be cancelled, and deleting the a
   await expect(page.locator('#bookings')).toHaveCount(0);
 
   page.once('dialog', (d) => d.accept());
-  await page.locator('#delacct').click();
-  await expect(page.locator('#em')).toBeVisible();
+  const [gone] = await Promise.all([page.waitForResponse(/\/api\/my\/delete$/), page.locator('#delacct').click()]);
+  expect(`${gone.status()} ${await gone.text()}`).toBe('200 {"ok":true}');
+  await expect(page.locator('main')).toContainText('Email me a code');
   expect((await page.request.get('/api/my')).status()).toBe(401);
   await emailLogin(page, request, newEmail('fresh'));
   await expect(page.locator('#pf')).toBeVisible();

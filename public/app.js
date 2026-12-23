@@ -1557,7 +1557,7 @@ async function settings() {
         <div class="field"><label for="sincl">Prices</label><select id="sincl"><option value="1" ${s.gstInclusive !== false ? 'selected' : ''}>Include GST</option><option value="0" ${s.gstInclusive === false ? 'selected' : ''}>GST added on top</option></select></div></div>
       <div class="field"><label for="salert">Alert numbers (WhatsApp, up to 3, comma separated)</label><input id="salert" type="text" inputmode="tel" maxlength="60" placeholder="98429 27474" value="${esc((s.alertPhones || []).join(', '))}"></div>
       <div class="field"><label for="semail">Alert email (every booking, order and online payment)</label><input id="semail" type="email" maxlength="120" autocapitalize="none" placeholder="shop@gmail.com" value="${esc(s.alertEmail || '')}"></div>
-      <p class="mono muted" style="font-size:11px;margin:-6px 0 12px">These numbers get a WhatsApp alert for every new pickup booking, bill and online payment.</p>
+      <p class="mono muted" style="font-size:11px;margin:-6px 0 12px">WhatsApp alerts start once WhatsApp is connected, email alerts once email is connected.</p>
       <div class="field"><label for="smach">Machines (comma separated, for usage tracking)</label><input id="smach" type="text" maxlength="400" placeholder="Washer 1, Washer 2, Dry clean machine" value="${esc((s.machines || []).join(', '))}"></div>
       <div class="field"><label for="sfoot">Bill footer</label><input id="sfoot" type="text" maxlength="200" value="${esc(s.billFooter)}"></div>
       <div class="row"><div class="field"><label for="sracks">Racks for ready orders</label><input id="sracks" type="text" maxlength="400" placeholder="A1-A20, B1-B20" value="${esc(compactRacks(s.racks?.labels || []))}"></div>
@@ -2411,7 +2411,7 @@ async function openBle(ask) {
   if (printer.bleChar && printer.ble?.gatt?.connected) return;
   if (!printer.ble && navigator.bluetooth.getDevices) printer.ble = (await navigator.bluetooth.getDevices().catch(() => []))[0] || null;
   if (!printer.ble || ask) {
-    if (!ask) throw new Error('Connect the printer first: Settings, Printer on this device');
+    if (!ask) throw new Error('Connect the printer first: More, Printer on this device');
     printer.ble = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BLE_SERVICES });
   }
   const gatt = await printer.ble.gatt.connect();
@@ -2426,7 +2426,7 @@ async function openUsb(ask) {
   if (printer.usb?.opened && printer.usbOut) return;
   const has = (d) => d.configurations.some((c) => c.interfaces.some((i) => i.alternates.some((a) => a.interfaceClass === 7)));
   printer.usb = ask ? await navigator.usb.requestDevice({ filters: [{ classCode: 7 }] }) : (await navigator.usb.getDevices()).find(has);
-  if (!printer.usb) throw new Error('Connect the printer first: Settings, Printer on this device');
+  if (!printer.usb) throw new Error('Connect the printer first: More, Printer on this device');
   const d = printer.usb;
   await d.open();
   if (!d.configuration) await d.selectConfiguration(1);

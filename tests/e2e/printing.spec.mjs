@@ -20,7 +20,7 @@ for (const kind of ['ble', 'usb']) {
     const owner = await ownerApi(playwright, baseURL);
     const order = await makeOrder(owner, newPhone(), 'Printer Tester'); // 2 pieces
     await staffLogin(page);
-    await page.goto('/#/settings');
+    await page.goto('/#/more');
     await page.locator('#pm').selectOption(kind);
     await page.locator('#pcop button[data-v="2"]').click();
     await page.locator('#pconn').click();
