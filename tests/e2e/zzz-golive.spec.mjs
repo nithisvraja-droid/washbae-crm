@@ -6,6 +6,8 @@ test('go-live page clears the trial once and real bills start at WB-0001', async
   test.skip(info.project.name !== 'desktop-chrome', 'It works only once');
   const owner = await ownerApi(playwright, baseURL);
   await makeOrder(owner, newPhone(), 'Trial Bill');
+  const other = await ownerApi(playwright, baseURL, 'tiruppur');
+  const kept = await makeOrder(other, newPhone(), 'Stays At Tiruppur');
   const prices = (await (await owner.get('/api/prices')).json()).length;
   const staff = await playwright.request.newContext({ baseURL });
   await staff.post('/api/login', { data: { pin: '1111' } });
@@ -29,6 +31,13 @@ test('go-live page clears the trial once and real bills start at WB-0001', async
   expect((await (await owner.get('/api/prices')).json()).length).toBe(prices);
   expect((await makeOrder(owner, newPhone(), 'First Real')).orderNo).toBe('WB-0001');
   expect((await owner.post('/api/golive/start', { data: { confirm: 'START FRESH', pin: '9999' } })).status()).toBe(400);
+  expect((await (await owner.get('/api/orders?view=all')).json())).toHaveLength(1);
+  // The Tiruppur trial is untouched, its customers too; it can start for real later, and only once.
+  expect((await (await other.get('/api/orders?view=all')).json()).map((o) => o.orderNo)).toContain(kept.orderNo);
+  expect((await (await other.get(`/api/customers/lookup?phone=${kept.customerPhone}`)).json()).name).toBe('Stays At Tiruppur');
+  expect((await other.post('/api/golive/start', { data: { confirm: 'START FRESH', pin: '9999' } })).ok()).toBeTruthy();
+  expect(await (await other.get('/api/orders?view=all')).json()).toHaveLength(0);
+  expect((await makeOrder(other, newPhone(), 'First Real')).orderNo).toBe('WT-0001');
   expect((await (await owner.get('/api/orders?view=all')).json())).toHaveLength(1);
   const v = await (await owner.get('/api/audit/verify')).json();
   expect(v.ok).toBe(true);

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
 import { PRICES } from './prices.js';
+import { branchScope, branchInfo, needBranch, inBranch, matchBranch, BRANCHES, CODES, HOME } from './branches.js';
 
 const { Schema, model } = mongoose;
 
@@ -10,6 +11,7 @@ const userSchema = new Schema(
   {
     name: { type: String, required: true, trim: true },
     role: { type: String, enum: ['owner', 'staff'], default: 'staff' },
+    branch: { type: String, enum: [...CODES, 'both'] }, // where they work; empty = the home branch. The owner works everywhere
     pinKey: { type: String, required: true, unique: true }, // HMAC of the PIN, never the PIN itself
     canDiscount: { type: Boolean, default: false },
     canEdit: { type: Boolean, default: false }, // may change a saved bill (always with a reason, always logged)
@@ -283,9 +285,11 @@ cashEntrySchema.index({ at: 1 });
 
 // End-of-day cash count.
 const cashCloseSchema = new Schema(
-  { day: { type: String, required: true, unique: true }, expectedPaise: Number, countedPaise: Number, differencePaise: Number, note: String, by: who },
+  { day: { type: String, required: true }, expectedPaise: Number, countedPaise: Number, differencePaise: Number, note: String, by: who },
   { timestamps: true }
 );
+
+cashCloseSchema.index({ branch: 1, day: 1 }, { unique: true }); // each branch counts its own drawer
 
 const stockItemSchema = new Schema(
   { name: { type: String, required: true, trim: true }, unit: { type: String, default: 'kg' }, qty: { type: Number, default: 0 }, reorderAt: { type: Number, default: 0 }, active: { type: Boolean, default: true } },
@@ -305,6 +309,9 @@ errorLogSchema.index({ at: 1 }, { expireAfterSeconds: 30 * 86400 });
 const tallyExportSchema = new Schema({ from: String, to: String, vouchers: Number, by: who, at: { type: Date, default: Date.now } });
 
 const counterSchema = new Schema({ _id: String, seq: { type: Number, default: 0 } });
+
+for (const x of [priceSchema, orderSchema, jobSchema, expenseSchema, cashEntrySchema, cashCloseSchema, stockItemSchema, stockMoveSchema]) branchScope(x);
+for (const x of [noticeSchema, tallyExportSchema]) branchScope(x, { loose: true });
 
 export const User = model('User', userSchema);
 export const Settings = model('Settings', settingsSchema);
@@ -332,6 +339,7 @@ const paymentEventSchema = new Schema({
   method: String, reason: String, via: { type: String, enum: ['webhook', 'return'] }, at: { type: Date, default: Date.now },
 });
 paymentEventSchema.index({ at: -1 });
+branchScope(paymentEventSchema, { loose: true });
 export const PaymentEvent = model('PaymentEvent', paymentEventSchema);
 
 // Audit log: one entry per action, never changed or deleted. Each entry carries the hash of the one
@@ -348,6 +356,7 @@ const auditSchema = new Schema({
   before: Schema.Types.Mixed,
   after: Schema.Types.Mixed,
   ok: { type: Boolean, default: true },
+  branch: String, // where the person was working; empty for things that belong to no branch
   prevHash: String,
   hash: { type: String, required: true },
 }, { versionKey: false, minimize: false });
@@ -370,35 +379,31 @@ const issueSchema = new Schema({
   status: { type: String, enum: ['open', 'resolved'], default: 'open' }, resolution: String, resolvedBy: who, resolvedAt: Date,
 }, { timestamps: true });
 issueSchema.index({ status: 1, createdAt: -1 });
+branchScope(issueSchema);
 export const Issue = model('Issue', issueSchema);
-export async function nextIssueNo() {
-  return `IS-${String(await next('issue')).padStart(4, '0')}`;
-}
 
-// Atomic counters: two bills or receipts at the same moment never share a number.
-async function next(name) {
-  const c = await Counter.findOneAndUpdate({ _id: name }, { $inc: { seq: 1 } }, { upsert: true, new: true });
+// Atomic counters: two bills or receipts at the same moment never share a number. Each branch has its own run of
+// numbers (Erode WB-0001, J-0001; Tiruppur WT-0001, TJ-0001), so neither has gaps because of the other.
+export const counterId = (name, branch) => (branch === HOME ? name : `${name}:${branch}`);
+async function next(name, branch) {
+  const c = await Counter.findOneAndUpdate({ _id: counterId(name, branch) }, { $inc: { seq: 1 } }, { upsert: true, new: true });
   return c.seq;
 }
 export async function nextOrderNo() {
-  const seq = await next('order');
-  return { seq, orderNo: `WB-${String(seq).padStart(4, '0')}` };
+  const branch = needBranch();
+  const seq = await next('order', branch);
+  return { seq, orderNo: `${branchInfo(branch).bill}-${String(seq).padStart(4, '0')}` };
 }
-export async function nextJobNo() {
-  return `J-${String(await next('job')).padStart(4, '0')}`;
-}
-export async function nextExpenseNo() {
-  return `E-${String(await next('expense')).padStart(4, '0')}`;
-}
-export async function nextCashNo() {
-  return `C-${String(await next('cash')).padStart(4, '0')}`;
-}
-export async function nextRefundNo() {
-  return `RF-${String(await next('refund')).padStart(4, '0')}`;
-}
-export async function nextReceiptNo() {
-  return `R-${String(await next('receipt')).padStart(4, '0')}`;
-}
+const numbered = (name, letters) => async () => {
+  const branch = needBranch();
+  return `${branchInfo(branch).mark}${letters}-${String(await next(name, branch)).padStart(4, '0')}`;
+};
+export const nextJobNo = numbered('job', 'J');
+export const nextExpenseNo = numbered('expense', 'E');
+export const nextCashNo = numbered('cash', 'C');
+export const nextRefundNo = numbered('refund', 'RF');
+export const nextReceiptNo = numbered('receipt', 'R');
+export const nextIssueNo = numbered('issue', 'IS');
 
 export async function getSettings() {
   let s = await Settings.findById('shop').select('+secret').lean();
@@ -413,10 +418,22 @@ export async function getSettings() {
   return s;
 }
 
-// First run only: fill an empty price list with the starting prices.
+// First run only: fill an empty price list with the starting prices. A branch with no prices starts with the home branch's.
 export async function seedPrices() {
-  if ((await Price.estimatedDocumentCount()) > 0) return;
-  await Price.insertMany(PRICES.map((p, i) => ({ group: p.group, name: p.name, pricePaise: p.pricePaise, days: p.days, sort: i })));
+  if ((await Price.countDocuments({ branch: matchBranch(HOME) })) === 0) {
+    await inBranch(HOME, async () => { await Price.create(PRICES.map((p, i) => ({ group: p.group, name: p.name, pricePaise: p.pricePaise, days: p.days, sort: i }))); });
+  }
+  for (const { code } of BRANCHES) if (code !== HOME && (await Price.countDocuments({ branch: code })) === 0) await copyPrices(HOME, code);
+}
+/** Puts one branch's price list into another: same items and prices. Items only the other branch has are left alone. */
+export async function copyPrices(from, to) {
+  const list = await Price.find({ branch: matchBranch(from) }).lean();
+  let changed = 0;
+  for (const p of list) {
+    const r = await Price.updateOne({ branch: matchBranch(to), group: p.group, name: p.name }, { $set: { pricePaise: p.pricePaise, days: p.days, active: p.active, sort: p.sort } });
+    if (!r.matchedCount) { await Price.create({ branch: to, group: p.group, name: p.name, pricePaise: p.pricePaise, days: p.days, active: p.active, sort: p.sort }); changed += 1; } else changed += r.modifiedCount;
+  }
+  return changed;
 }
 
 // Photos of garments taken at the counter (stains, damage, missing buttons), so a claim is settled by looking.

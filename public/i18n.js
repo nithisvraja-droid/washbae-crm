@@ -7,6 +7,12 @@ export const TA = {
   // shared
   'Washbae': 'Washbae',
   'Today': 'இன்று',
+  'Erode': 'ஈரோடு',
+  'Tiruppur': 'திருப்பூர்',
+  'Branch': 'கிளை',
+  'Which branch is near you?': 'உங்களுக்கு அருகில் உள்ள கிளை எது?',
+  'Please choose a branch first.': 'முதலில் ஒரு கிளையைத் தேர்ந்தெடுக்கவும்.',
+  'Pay {amount} to {branch} by UPI': '{branch} கிளைக்கு {amount} UPI மூலம் செலுத்து',
   'Tomorrow': 'நாளை',
   'Total': 'மொத்தம்',
   'Paid': 'செலுத்தியது',

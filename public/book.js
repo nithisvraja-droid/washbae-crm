@@ -1,4 +1,4 @@
-import { tr, dateText, pageLang, setPageLang } from '/i18n.js?v=2';
+import { tr, dateText, pageLang, setPageLang } from '/i18n.js?v=3';
 let lang = pageLang();
 const T = (x, v) => tr(lang, x, v);
 const $ = (s) => document.querySelector(s);
@@ -22,6 +22,11 @@ for (let i = 0; i < 6; i++) {
 }
 for (const o of $('#time').options) o.value = o.textContent;
 let shopInfo = null;
+// The branch: from the link (?branch=tiruppur), else the one used last on this phone, else the customer picks.
+const CODES = [...document.querySelectorAll('#branch button')].map((b) => b.dataset.v);
+let branch = '';
+try { branch = [new URLSearchParams(location.search).get('branch'), localStorage.getItem('wb-my-branch')].find((x) => CODES.includes(x)) || ''; } catch { /* private mode */ }
+document.querySelectorAll('#branch button').forEach((b) => { b.onclick = () => { branch = b.dataset.v; $('#err').textContent = ''; paint(); }; });
 const english = new Map(); // element -> its English text, so the switch works both ways
 function paint() {
   document.documentElement.lang = lang;
@@ -42,8 +47,9 @@ function paint() {
   $('#lang').textContent = lang === 'ta' ? 'English' : 'தமிழ்';
   $('#lang').lang = lang === 'ta' ? 'en' : 'ta';
   $('#brand').innerHTML = brandHtml(shopInfo, T('Pickup'));
-  $('#hrs')?.remove();
-  if (shopInfo?.hours) $('.kicker').append(Object.assign(document.createElement('span'), { id: 'hrs', textContent: ` · ${T('Open {hours}', { hours: shopInfo.hours })}` }));
+  document.querySelectorAll('#branch button').forEach((b) => { b.classList.toggle('on', b.dataset.v === branch); b.setAttribute('aria-pressed', b.dataset.v === branch); });
+  const at = shopInfo?.branches?.find((b) => b.code === branch);
+  $('#brinfo').textContent = at ? [at.address, at.phone, at.hours && T('Open {hours}', { hours: at.hours })].filter(Boolean).join(' · ') : '';
   if (done) $('#ref').textContent = T(done.duplicate ? 'You already booked this pickup: {no} · {slot}' : 'Booking {no} · {slot}', { no: done.jobNo, slot: dateText(lang, done.slot) });
 }
 let done = null;
@@ -56,9 +62,10 @@ $('#f').onsubmit = async (e) => {
   $('#err').textContent = '';
   const body = {
     name: $('#name').value, phone: $('#phone').value, address: $('#address').value,
-    slot: `${day.value}, ${$('#time').value}`, notes: $('#notes').value, website: $('#website').value, clientId: formId, lang,
+    slot: `${day.value}, ${$('#time').value}`, notes: $('#notes').value, branch, website: $('#website').value, clientId: formId, lang,
   };
   if ($('#go').disabled) return;
+  if (!branch) { $('#err').textContent = T('Please choose a branch first.'); $('#branch').scrollIntoView({ block: 'center' }); return; }
   if (!body.name.trim() || body.phone.replace(/\D/g, '').length < 10 || !body.address.trim()) {
     $('#err').textContent = T('Please fill in your name, a 10-digit mobile number and your address.');
     return;
@@ -75,6 +82,7 @@ $('#f').onsubmit = async (e) => {
     if (!r.ok && r.status >= 500) throw new Error(T('The shop server is busy. Please try again in a moment.'));
     if (!r.ok) throw new Error(r.status === 429 ? T('Too many bookings from this phone. Please call the shop.') : data.error || T('Could not book. Please try again.'));
     done = { jobNo: data.jobNo, slot: data.slot || body.slot, duplicate: data.duplicate };
+    try { localStorage.setItem('wb-my-branch', branch); } catch { /* private mode */ }
     paint();
     if (data.waShop) { $('#wa').href = data.waShop; $('#wa').classList.remove('hidden'); }
     $('#formView').classList.add('hidden');

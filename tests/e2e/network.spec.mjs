@@ -9,6 +9,7 @@ test('booking on slow mobile data still works', async ({ page, browserName }) =>
   await cdp.send('Network.enable');
   await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 600, downloadThroughput: 40 * 1024, uploadThroughput: 20 * 1024 });
   await page.goto('/book', { timeout: 45_000 });
+  await page.locator('#branch').getByRole('button', { name: 'Erode' }).click();
   await page.locator('#name').fill('Slow Network');
   await page.locator('#phone').fill(newPhone());
   await page.locator('#address').fill('3 Slow Lane');
@@ -25,7 +26,7 @@ test('connection drops after the booking reached the shop: tapping again does no
     await route.fetch(); // the shop gets the booking...
     await route.abort('internetdisconnected'); // ...but the answer never reaches the phone
   });
-  await page.goto('/book');
+  await page.goto('/book?branch=erode');
   await page.locator('#name').fill('Dropped Booking');
   await page.locator('#phone').fill(phone);
   await page.locator('#address').fill('4 Signal Street');

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import {
-  User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, PaymentEvent, AuditLog, Issue, ISSUE_TOPICS, nextIssueNo, STAGES, STATIONS, nextOrderNo, nextReceiptNo, nextRefundNo, nextJobNo, getSettings, seedPrices,
+  User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, PaymentEvent, AuditLog, Issue, ISSUE_TOPICS, nextIssueNo, STAGES, STATIONS, nextOrderNo, nextReceiptNo, nextRefundNo, nextJobNo, getSettings, seedPrices, copyPrices, counterId,
   Account, GarmentPhoto, PHOTO_MAX_PER_ORDER, PHOTO_MAX_BYTES, PHOTO_STORE_MAX,
 } from './models.js';
 import {
@@ -31,6 +31,7 @@ import {
 } from './integrations.js';
 import { sendEmail, updateEmail, codeEmail, emailOn, googleOn, googleUrl, googleProfile, normalizeEmail } from './email.js';
 import { PassThrough } from 'node:stream';
+import { BRANCHES, HOME, CODES, BRANCH_FIELDS, inBranch, currentBranch, needBranch, isBranch, branchInfo, branchName, branchOf, branchShop, matchBranch, allowedBranches, settingsId } from './branches.js';
 async function loadKeys() {
   setStoredKeys((await Settings.findById('shop').select('+keys').lean())?.keys || {});
 }
@@ -49,16 +50,22 @@ if (!OWNER_PIN) {
 
 // ---------- settings (cached) ----------
 let SECRET;
-let shopCache = null;
-async function shop() {
+let shopCache = null; // the shared settings, which are also the home branch's
+let ownCache = new Map(); // what the other branches set for themselves
+const resetShop = () => { shopCache = null; ownCache = new Map(); };
+/** The shop as the branch this request runs in sees it (address, phone, UPI, racks...). */
+async function shop(branch = currentBranch()) {
   if (!shopCache) {
     const s = await getSettings();
     SECRET = Buffer.from(s.secret, 'hex');
     const { secret, ...pub } = s;
     shopCache = pub;
   }
-  return shopCache;
+  if (branch && branch !== HOME && !ownCache.has(branch)) ownCache.set(branch, await Settings.findById(settingsId(branch)).lean() || {});
+  return branchShop(shopCache, ownCache.get(branch), branch);
 }
+// For anything printed or sent: the address line also says which branch.
+const shopOnPaper = async () => { const s = await shop(); return { ...s, address: s.place }; };
 
 // ---------- auth: each person has their own PIN; the cookie is signed with a key kept in the database ----------
 const hmac = (s) => createHmac('sha256', SECRET).update(s).digest('base64url');
@@ -157,6 +164,38 @@ app.use(wrap(async (req, res, next) => {
   next();
 }));
 
+// ---------- which branch a request is about ----------
+// Staff pages: the branch chosen at login (cookie), or the one the open tab says it shows (X-Branch header, or ?branch= on
+// downloads), checked against where this person may work. Bill links and online payments: the branch of that bill.
+const BRANCH_DOCS = { orders: Order, jobs: Job, expenses: Expense, 'cash-entries': CashEntry, stock: StockItem, prices: Price, issues: Issue };
+app.use(wrap(async (req, res, next) => {
+  const p = req.path;
+  const token = p.match(/^\/b\/([\w-]{20,30})(?:\/|$)/);
+  if (token) {
+    const o = await Order.findOne({ token: token[1] }).select('branch').lean();
+    return o ? inBranch(branchOf(o), next) : next();
+  }
+  if (!req.user || !/^\/(api|tag)\//.test(p) || /^\/api\/(my$|my\/|public\/|razorpay\/|login|logout|export\/backup)/.test(p)) return next();
+  const allowed = allowedBranches(req.user);
+  const may = (b) => allowed.includes(b) || (b === 'all' && req.user.role === 'owner');
+  const asked = String(req.get('x-branch') || req.query.branch || '');
+  if (asked && !may(asked)) return res.status(403).json({ denied: 'branch', error: isBranch(asked) ? `Your login does not cover the ${branchName(asked)} branch` : 'Unknown branch' });
+  req.branch = asked || (may(req.cookies.br) ? req.cookies.br : allowed[0]);
+  // One bill, booking or expense, by its id: it must belong to the branch on screen. When the owner has every branch
+  // on screen, the work is done in the branch the record belongs to.
+  const m = p.match(/^\/api\/(orders|jobs|expenses|cash-entries|stock|prices|issues)\/([a-f0-9]{24})(?:\/|$)/);
+  const one = m ? [BRANCH_DOCS[m[1]], m[2]] : p === '/api/jobs' && req.body?.orderId ? [Order, req.body.orderId] : p === '/api/orders' && req.body?.jobId ? [Job, req.body.jobId] : null;
+  let code = req.branch === 'all' ? null : req.branch;
+  if (one && mongoose.isValidObjectId(one[1])) {
+    const doc = await one[0].findById(one[1]).select('branch').lean();
+    if (doc && !code) code = branchOf(doc);
+    else if (doc && branchOf(doc) !== code) {
+      const b = branchOf(doc);
+      return res.status(allowed.includes(b) ? 409 : 403).json({ error: `This belongs to the ${branchName(b)} branch`, branch: b });
+    }
+  }
+  return inBranch(code, next, req.branch === 'all');
+}));
 
 // ---------- audit trail: every change made through the app is written down ----------
 // Each change made through the API gets one audit entry: who, when, from where, what it was before and after.
@@ -175,7 +214,7 @@ const ACTIONS = {
   'POST /api/cash-entries': ['Cash/bank entry', 'money'], 'POST /api/cash-entries/:id/void': ['Cash/bank entry cancelled', 'money'], 'POST /api/cash-close': ['Cash drawer closed', 'money'],
   'POST /api/suppliers': ['Supplier added', 'setup'], 'PATCH /api/suppliers/:id': ['Supplier changed', 'setup'],
   'POST /api/stock': ['Stock item added', 'setup'], 'POST /api/stock/:id/move': ['Stock moved', 'other'],
-  'POST /api/prices': ['Price added', 'setup'], 'PATCH /api/prices/:id': ['Price changed', 'setup'],
+  'POST /api/prices': ['Price added', 'setup'], 'POST /api/prices/copy': ['Price list copied from another branch', 'setup'], 'PATCH /api/prices/:id': ['Price changed', 'setup'],
   'POST /api/staff': ['Staff added', 'security'], 'PATCH /api/staff/:id': ['Staff changed', 'security'],
   'PATCH /api/settings': ['Shop settings changed', 'setup'], 'POST /api/settings/logo': ['Logo changed', 'setup'], 'DELETE /api/settings/logo': ['Logo removed', 'setup'],
   'PATCH /api/setup': ['WhatsApp/payment keys changed', 'security'], 'POST /api/backup-key': ['Backup key changed', 'security'],
@@ -188,14 +227,14 @@ const ACTIONS = {
   'GET /api/export/backup.json': ['Full backup downloaded', 'security'], 'GET /api/export/:type': ['Data exported', 'security'],
   'GET /api/books/tally.xml': ['Tally export downloaded', 'security'], 'GET /api/books/gst.csv': ['GST export downloaded', 'security'],
 };
-const SKIP_AUDIT = /^\/api\/(login|logout|my\/otp|my\/verify|my\/login|my\/logout|my\/email|client-error|razorpay\/webhook|2fa\/setup|setup\/(whatsapp|razorpay|email)\/test)/;
+const SKIP_AUDIT = /^\/api\/(login|logout|branch|my\/otp|my\/verify|my\/login|my\/logout|my\/email|client-error|razorpay\/webhook|2fa\/setup|setup\/(whatsapp|razorpay|email)\/test)/;
 const pickOrder = (o) => o && ({ orderNo: o.orderNo, status: o.status, stage: o.stage, shelf: o.shelf, worker: o.worker?.name,
   items: (o.items || []).map((i) => `${i.qty}× ${i.name} ${rupees(i.linePaise)}${i.deliveredQty ? ` (${i.deliveredQty} given)` : ''}`),
   discountPaise: o.discountPaise || 0, totalPaise: o.totalPaise, paidPaise: o.paidPaise, balancePaise: o.balancePaise,
   payments: (o.payments || []).map((p) => `${p.receiptNo || '—'} ${rupees(p.amountPaise)} ${p.mode}`), cancelReason: o.cancelReason });
 const PICK = {
   orders: [Order, pickOrder],
-  staff: [User, (u) => u && ({ name: u.name, role: u.role, active: u.active, canDiscount: u.canDiscount, canEdit: u.canEdit })],
+  staff: [User, (u) => u && ({ name: u.name, role: u.role, active: u.active, canDiscount: u.canDiscount, canEdit: u.canEdit, branch: u.branch })],
   prices: [Price, (p) => p && ({ group: p.group, name: p.name, pricePaise: p.pricePaise, days: p.days, active: p.active })],
   jobs: [Job, (j) => j && ({ jobNo: j.jobNo, type: j.type, status: j.status, slot: j.slot, assignedTo: j.assignedTo?.name })],
 };
@@ -215,6 +254,7 @@ app.use(wrap(async (req, res, next) => {
   let before = null;
   if (m && PICK[m[1]]) before = PICK[m[1]][1](await PICK[m[1]][0].findById(m[2]).lean());
   let body;
+  const branch = currentBranch(); // kept here: the entry is written after the answer has gone out
   const json = res.json.bind(res);
   res.json = (data) => { body = data; return json(data); };
   res.on('finish', () => {
@@ -234,7 +274,7 @@ app.use(wrap(async (req, res, next) => {
     else if (isExport) summary = req.originalUrl.slice(0, 200);
     const by = req.user ? { id: req.user._id, name: req.user.name, role: req.user.role }
       : req.byKey ? { name: 'nightly backup job', role: 'system' } : req.customer ? { name: `customer ${req.customer}`, role: 'customer' } : req.account ? { name: `customer ${req.account.email}`, role: 'customer' } : { name: 'public', role: 'public' };
-    audit({ action: label, kind, by, ip: req.ip, ref: body?.orderNo || body?.jobNo || body?.no || before?.orderNo || before?.jobNo || before?.name || '', summary, ...diff });
+    audit({ action: label, kind, by, branch, ip: req.ip, ref: body?.orderNo || body?.jobNo || body?.no || before?.orderNo || before?.jobNo || before?.name || '', summary, ...diff });
   });
   next();
 }));
@@ -258,6 +298,7 @@ function view(o, req) {
   const last = o.payments?.[o.payments.length - 1];
   return {
     ...rest,
+    branch: branchOf(o),
     grossPaise: o.grossPaise ?? o.totalPaise,
     stage: o.stage || (o.status === 'received' ? 'received' : 'shelf'),
     billUrl,
@@ -277,7 +318,7 @@ const customerLang = async (phone) => (await Customer.findOne({ phone }).select(
 async function setCustomerLang(phone, lang) {
   if (!LANGS.includes(lang)) return;
   await Customer.updateOne({ phone }, { $set: { lang } }, { upsert: true });
-  await Order.updateMany({ customerPhone: phone, lang: { $ne: lang } }, { $set: { lang } }, { timestamps: false });
+  await inBranch(null, async () => { await Order.updateMany({ customerPhone: phone, lang: { $ne: lang } }, { $set: { lang } }, { timestamps: false }); }); // at every branch
 }
 // Every update goes out by WhatsApp (when connected) and by email (when connected and the customer gave one).
 async function notify(kind, phone, params, ref, order) {
@@ -313,7 +354,7 @@ async function notifyEmail(kind, phone, params, ref, lang, order) {
   if (!emailOn()) return null;
   const c = await Customer.findOne({ phone }).select('email emailUpdates name').lean();
   if (!c?.email || c.emailUpdates === false) return null;
-  const s = await shop();
+  const s = await shopOnPaper();
   const m = updateEmail(kind, params, ref, { lang, shop: s, order });
   // The bill itself travels with the first email, so the customer keeps it even without the link.
   const attachments = kind === 'order_received' && order ? [{ name: `${order.orderNo}.pdf`, content: await invoiceBuffer(order) }] : [];
@@ -324,7 +365,7 @@ async function notifyEmail(kind, phone, params, ref, lang, order) {
 }
 async function invoiceShop() {
   const lg = await Settings.findById('shop').select('+logo logoType').lean();
-  const sh = await shop();
+  const sh = await shopOnPaper();
   return { ...sh, logo: lg?.logo ? Buffer.from(lg.logo.buffer || lg.logo) : isWashbae(sh) ? readFileSync(DEFAULT_LOGO) : null };
 }
 async function invoiceBuffer(o) {
@@ -349,7 +390,8 @@ const msg = {
   delayed: (o) => notify('order_delayed', o.customerPhone, [o.customerName, o.orderNo], o.orderNo),
   // Alert to the shop's own numbers (Shop settings → Alert numbers)
   shop: async (what, ref, name, phone, detail) => {
-    const s = await shop();
+    const s = await shopOnPaper();
+    if (s.branch && s.branch !== HOME) detail = `${s.branchName} · ${detail}`;
     if (s.alertEmail && emailOn()) {
       const r = await sendEmail({ to: s.alertEmail, ...updateEmail('shop_alert', [what, ref, name, phone, detail], `${what} ${ref}`, { shop: s }), shopName: s.shopName });
       await Notice.create({ kind: 'shop_alert', channel: 'email', to: s.alertEmail, phone, ref, ok: r.ok, error: r.error }).catch(() => {});
@@ -366,6 +408,7 @@ app.get('/healthz', wrap(async (req, res) => {
 
 // ---------- session ----------
 const publicShop = (s) => ({
+  branch: s.branch || null, branchName: s.branchName || '', place: s.place || s.address,
   shopName: s.shopName, address: s.address, phone: s.phone, upiId: s.upiId, gstin: s.gstin,
   gstRate: s.gstRate, gstInclusive: s.gstInclusive, billFooter: s.billFooter, machines: s.machines || [],
   autoWhatsApp: s.autoWhatsApp !== false, integrations: integrations(), alertPhones: s.alertPhones || [], alertEmail: s.alertEmail || '',
@@ -373,6 +416,15 @@ const publicShop = (s) => ({
   hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0,
   racks: { labels: s.racks?.labels || [], perRack: s.racks?.perRack || 3 },
 });
+const BRANCH_COOKIE = { ...COOKIE, maxAge: 365 * 24 * 3600 * 1000 };
+/** The branch to open: the one picked on the login page, if this person works there. Null = they do not. */
+function loginBranch(req, u) {
+  const want = String(req.body?.branch || '');
+  const allowed = allowedBranches(u);
+  if (want === 'all' && u.role === 'owner') return 'all';
+  if (isBranch(want)) return allowed.includes(want) ? want : null;
+  return allowed.includes(req.cookies.br) ? req.cookies.br : allowed[0];
+}
 app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   const pin = String(req.body?.pin || '').trim();
   const u = pin && pin.length <= 20 ? await User.findOne({ pinKey: pinKey(pin), active: true }).lean() : null;
@@ -381,13 +433,19 @@ app.post('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10), sta
     audit({ action: 'Staff login failed (wrong PIN)', kind: 'security', ip: req.ip, ok: false, summary: String(req.get('user-agent') || '').slice(0, 120) });
     return res.status(401).json({ error: 'Wrong PIN' });
   }
+  const branch = loginBranch(req, u);
+  if (!branch) {
+    audit({ action: 'Staff login refused (other branch)', kind: 'security', by: who(u), ip: req.ip, ok: false, summary: `Asked for ${branchName(req.body.branch)}` });
+    return res.status(403).json({ error: `Your PIN is for the ${branchName(allowedBranches(u)[0])} branch. Choose ${branchName(allowedBranches(u)[0])} and try again.` });
+  }
   if (u.totpOn && process.env.DISABLE_2FA !== '1') {
     audit({ action: 'Staff PIN accepted, waiting for 2-step code', kind: 'security', by: who(u), ip: req.ip });
     // PIN is right; the authenticator code comes next. The ticket is valid for 5 minutes.
     const exp = Date.now() + 5 * 60000;
     return res.json({ need2fa: true, ticket: `${u._id}.${exp}.${hmac(`2fa|${u._id}|${exp}`)}` });
   }
-  audit({ action: 'Staff logged in', kind: 'security', by: who(u), ip: req.ip, summary: String(req.get('user-agent') || '').slice(0, 120) });
+  res.cookie('br', branch, BRANCH_COOKIE);
+  audit({ action: 'Staff logged in', kind: 'security', by: who(u), branch: isBranch(branch) ? branch : undefined, ip: req.ip, summary: String(req.get('user-agent') || '').slice(0, 120) });
   res.cookie('wb', sign(u), COOKIE).json({ role: u.role });
 }));
 const sha = (v) => createHash('sha256').update(String(v)).digest('hex');
@@ -407,7 +465,9 @@ app.post('/api/login/2fa', rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10),
     audit({ action: 'Staff 2-step code wrong', kind: 'security', by: { id: u._id, name: u.name, role: u.role }, ip: req.ip, ok: false });
     return res.status(401).json({ error: 'Wrong code. Use the 6-digit code from your authenticator app.' });
   }
-  audit({ action: step !== null ? 'Staff logged in (2-step)' : 'Staff logged in with a backup code', kind: 'security', by: { id: u._id, name: u.name, role: u.role }, ip: req.ip });
+  const branch = loginBranch(req, u) || allowedBranches(u)[0];
+  res.cookie('br', branch, BRANCH_COOKIE);
+  audit({ action: step !== null ? 'Staff logged in (2-step)' : 'Staff logged in with a backup code', kind: 'security', branch: isBranch(branch) ? branch : undefined, by: { id: u._id, name: u.name, role: u.role }, ip: req.ip });
   res.cookie('wb', sign(u), COOKIE).json({ role: u.role });
 }));
 // Set up, confirm and turn off two-step login for yourself.
@@ -438,9 +498,18 @@ app.post('/api/logout', (req, res) => {
   if (req.user) audit({ action: 'Staff logged out', kind: 'security', by: { id: req.user._id, name: req.user.name, role: req.user.role }, ip: req.ip });
   res.clearCookie('wb', COOKIE).json({ ok: true });
 });
+// The branch on screen, for people who work in more than one.
+app.post('/api/branch', needLogin, (req, res) => {
+  const b = String(req.body?.branch || '');
+  if (!allowedBranches(req.user).includes(b) && !(b === 'all' && req.user.role === 'owner')) throw new InputError('Your login does not cover that branch');
+  res.cookie('br', b, BRANCH_COOKIE).json({ branch: b });
+});
 app.get('/api/session', wrap(async (req, res) => {
   const u = req.user;
   res.json({
+    branches: BRANCHES.map(({ code, name, bill }) => ({ code, name, bill })),
+    branch: u ? req.branch : null,
+    allowed: u ? [...allowedBranches(u), ...(u.role === 'owner' ? ['all'] : [])] : [],
     user: u ? { id: u._id, name: u.name, role: u.role, canDiscount: u.role === 'owner' || u.canDiscount, canEdit: u.role === 'owner' || Boolean(u.canEdit), twoStep: Boolean(u.totpOn) } : null,
     role: u?.role || null,
     shop: publicShop(await shop()),
@@ -491,8 +560,12 @@ app.patch('/api/settings', needLogin, needOwner, wrap(async (req, res) => {
     if (!Number.isInteger(n) || n < 1 || n > 50) throw new InputError('Orders per rack should be 1 to 50');
     set['racks.perRack'] = n;
   }
-  await Settings.updateOne({ _id: 'shop' }, { $set: set });
-  shopCache = null;
+  // Address, phone, UPI, racks and alerts belong to the branch on screen; name, GST and messages to the whole shop.
+  const own = {}, shared = {};
+  for (const [k, v] of Object.entries(set)) (k.split('.')[0] in BRANCH_FIELDS ? own : shared)[k] = v;
+  if (Object.keys(own).length) await Settings.updateOne({ _id: settingsId(needBranch()) }, { $set: own }, { upsert: true, setDefaultsOnInsert: false });
+  if (Object.keys(shared).length) await Settings.updateOne({ _id: 'shop' }, { $set: shared });
+  resetShop();
   res.json(publicShop(await shop()));
 }));
 // Shop logo: a small PNG or JPEG (the app shrinks it before upload).
@@ -502,12 +575,12 @@ app.post('/api/settings/logo', needLogin, needOwner, wrap(async (req, res) => {
   const buf = Buffer.from(m[2], 'base64');
   if (buf.length > 200 * 1024) throw new InputError('The logo is too big (keep it under 200 KB)');
   await Settings.updateOne({ _id: 'shop' }, { $set: { logo: buf, logoType: m[1], logoAt: new Date() } });
-  shopCache = null;
+  resetShop();
   res.json(publicShop(await shop()));
 }));
 app.delete('/api/settings/logo', needLogin, needOwner, wrap(async (req, res) => {
   await Settings.updateOne({ _id: 'shop' }, { $unset: { logo: 1, logoType: 1, logoAt: 1 } });
-  shopCache = null;
+  resetShop();
   res.json(publicShop(await shop()));
 }));
 app.get('/logo', wrap(async (req, res) => {
@@ -522,7 +595,9 @@ const validPin = (p) => {
   if (!/^\d{4,8}$/.test(s)) throw new InputError('PIN must be 4 to 8 digits');
   return s;
 };
-const staffView = (u) => ({ _id: u._id, name: u.name, role: u.role, canDiscount: u.canDiscount, canEdit: Boolean(u.canEdit), active: u.active, builtIn: u.builtIn });
+const staffView = (u) => ({ _id: u._id, name: u.name, role: u.role, canDiscount: u.canDiscount, canEdit: Boolean(u.canEdit), active: u.active, builtIn: u.builtIn, branch: u.role === 'owner' || u.branch === 'both' ? 'both' : allowedBranches(u)[0] });
+const staffBranch = (v) => { if (!isBranch(v) && v !== 'both') throw new InputError('Choose the branch they work in'); return v; };
+const worksHere = (u) => !currentBranch() || allowedBranches(u).includes(currentBranch());
 app.get('/api/staff', needLogin, needOwner, wrap(async (req, res) => {
   res.json((await User.find().sort({ role: 1, name: 1 }).lean()).map(staffView));
 }));
@@ -530,7 +605,7 @@ app.post('/api/staff', needLogin, needOwner, wrap(async (req, res) => {
   const name = text(req.body?.name, 40, 'a name', true);
   const pin = validPin(req.body?.pin);
   if (await User.exists({ pinKey: pinKey(pin) })) throw new InputError('That PIN is already used. Pick another.');
-  const u = await User.create({ name, pinKey: pinKey(pin), role: 'staff', canDiscount: Boolean(req.body?.canDiscount), canEdit: Boolean(req.body?.canEdit) });
+  const u = await User.create({ name, pinKey: pinKey(pin), role: 'staff', branch: staffBranch(req.body?.branch || needBranch()), canDiscount: Boolean(req.body?.canDiscount), canEdit: Boolean(req.body?.canEdit) });
   res.status(201).json(staffView(u));
 }));
 app.patch('/api/staff/:id', needLogin, needOwner, wrap(async (req, res) => {
@@ -540,6 +615,7 @@ app.patch('/api/staff/:id', needLogin, needOwner, wrap(async (req, res) => {
   if (b.name !== undefined) u.name = text(b.name, 40, 'a name', true);
   if (b.canDiscount !== undefined) u.canDiscount = Boolean(b.canDiscount);
   if (b.canEdit !== undefined) u.canEdit = Boolean(b.canEdit);
+  if (b.branch !== undefined && u.role !== 'owner') u.branch = staffBranch(b.branch);
   if (b.active !== undefined) {
     if (u.role === 'owner' && !b.active) throw new InputError("The owner account can't be switched off");
     u.active = Boolean(b.active);
@@ -580,6 +656,13 @@ function priceFields(b, partial) {
 }
 app.post('/api/prices', needLogin, needOwner, wrap(async (req, res) => {
   res.status(201).json(await Price.create({ ...priceFields(req.body || {}, false), sort: Date.now() % 1e9 }));
+}));
+app.post('/api/prices/copy', needLogin, needOwner, wrap(async (req, res) => {
+  const to = needBranch();
+  const from = String(req.body?.from || '');
+  if (!isBranch(from) || from === to) throw new InputError('Choose the other branch');
+  const changed = await inBranch(null, () => copyPrices(from, to));
+  res.json({ changed, no: `${branchName(from)} to ${branchName(to)}` });
 }));
 app.patch('/api/prices/:id', needLogin, needOwner, wrap(async (req, res) => {
   const p = await Price.findByIdAndUpdate(oid(req.params.id, 'Item'), priceFields(req.body || {}, true), { new: true, runValidators: true });
@@ -707,7 +790,7 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
   if (LANGS.includes(b.lang)) await setCustomerLang(customerPhone, b.lang);
   const lang = LANGS.includes(b.lang) ? b.lang : await customerLang(customerPhone);
   const customerEmail = String(b.customerEmail || '').trim() ? normalizeEmail(b.customerEmail) : '';
-  const firstBill = job?.account ? !(await Order.exists({ customerPhone })) : false;
+  const firstBill = job?.account ? !(await inBranch(null, async () => Order.exists({ customerPhone }))) : false; // at any branch: this decides who may see the bills
   const { seq, orderNo } = await nextOrderNo();
   let order;
   try {
@@ -761,7 +844,7 @@ app.get('/api/orders', needLogin, wrap(async (req, res) => {
     filter.$or = [{ orderNo: rx }, { customerName: rx }, { customerPhone: rx }];
   }
   res.json(await Order.find(filter).sort({ createdAt: -1 }).limit(100)
-    .select('orderNo customerName customerPhone totalPaise balancePaise status stage shelf dueDate createdAt items.qty worker').lean());
+    .select('orderNo customerName customerPhone totalPaise balancePaise status stage shelf dueDate createdAt items.qty worker branch').lean());
 }));
 
 // ---------- garment photos ----------
@@ -794,7 +877,7 @@ app.post('/api/orders/:id/photos', needLogin, wrap(async (req, res) => {
 const sendPhoto = (res, p) => res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=3600' }).send(Buffer.from(p.data.buffer || p.data));
 app.get('/api/photos/:id', needLogin, wrap(async (req, res) => {
   const p = await GarmentPhoto.findById(oid(req.params.id, 'Photo')).select('+data').lean();
-  if (!p) return res.status(404).json({ error: 'This photo was deleted' });
+  if (!p || !(await Order.exists({ _id: p.order }))) return res.status(404).json({ error: 'This photo was deleted' }); // or it is the other branch's
   sendPhoto(res, p);
 }));
 // Owner only: photos are evidence, so counter staff can add them but not remove them.
@@ -808,7 +891,8 @@ app.get('/api/orders/:id', needLogin, wrap(async (req, res) => {
   const o = await Order.findById(oid(req.params.id)).lean();
   if (!o) throw new InputError('Order not found');
   const [jobs, photos, messages, c] = await Promise.all([Job.find({ order: o._id }).sort({ createdAt: 1 }).lean(), photosOf(o._id), messagesOf(o), Customer.findOne({ phone: o.customerPhone }).select('email').lean()]);
-  res.json({ ...view(o, req), jobs, photos, messages, customerEmail: c?.email || '' });
+  const at = await shop(branchOf(o)); // what a printed receipt says, also when the owner has every branch on screen
+  res.json({ ...view(o, req), jobs, photos, messages, customerEmail: c?.email || '', shopAt: { place: at.place, phone: at.phone, hours: at.hours || '', billFooter: at.billFooter || '' } });
 }));
 const messagesOf = (o) => Notice.find({ ref: { $in: [o.orderNo, ...(o.payments || []).map((p) => p.receiptNo).filter(Boolean)] }, kind: { $ne: 'shop_alert' } }).sort({ at: 1 }).limit(40).select('kind channel to phone ok error at').lean();
 // Sends the message that fits the order right now again: the bill, or "ready".
@@ -884,7 +968,7 @@ app.get('/api/racks', needLogin, wrap(async (req, res) => {
 }));
 // Scanner: a bill QR holds the customer link; staff need the order behind it.
 app.get('/api/orders/by-token/:token', needLogin, wrap(async (req, res) => {
-  const o = await findByToken(String(req.params.token));
+  const o = await inBranch(null, () => findByToken(String(req.params.token))); // opening it then says if it is the other branch's
   if (!o) throw new InputError('No bill for that code');
   res.json({ _id: o._id, orderNo: o.orderNo });
 }));
@@ -1047,7 +1131,7 @@ app.post('/api/orders/:id/worker', needLogin, wrap(async (req, res) => {
   let worker = null;
   if (req.user.role === 'owner' && req.body?.userId) {
     const u = await User.findOne({ _id: oid(req.body.userId, 'Staff member'), active: true }).lean();
-    if (!u) throw new InputError('Staff member not found');
+    if (!u || !worksHere(u)) throw new InputError('Staff member not found');
     worker = { id: u._id, name: u.name };
   } else if (!(req.user.role === 'owner' && req.body?.userId === null)) worker = me(req);
   const o = await Order.findOneAndUpdate({ _id: oid(req.params.id), status: { $in: ['received', 'ready'] } },
@@ -1056,21 +1140,21 @@ app.post('/api/orders/:id/worker', needLogin, wrap(async (req, res) => {
   res.json(view(o, req));
 }));
 app.get('/api/team', needLogin, wrap(async (req, res) => {
-  res.json((await User.find({ active: true }).sort({ role: 1, name: 1 }).select('name role').lean()));
+  res.json((await User.find({ active: true }).sort({ role: 1, name: 1 }).select('name role branch').lean()).filter(worksHere).map(({ branch, ...u }) => u));
 }));
 
 // ---------- dues ----------
 app.get('/api/dues', needLogin, wrap(async (req, res) => {
-  const rows = await Order.aggregate([
+  const rows = (await Order.aggregate([
     { $match: { balancePaise: { $gt: 0 }, status: { $ne: 'cancelled' } } }, { $sort: { createdAt: 1 } },
-    { $group: { _id: '$customerPhone', name: { $last: '$customerName' }, duePaise: { $sum: '$balancePaise' }, orders: { $push: { no: '$orderNo', id: '$_id', token: '$token', status: '$status' } }, since: { $first: '$createdAt' } } },
+    { $group: { _id: { phone: '$customerPhone', branch: { $ifNull: ['$branch', HOME] } }, name: { $last: '$customerName' }, duePaise: { $sum: '$balancePaise' }, orders: { $push: { no: '$orderNo', id: '$_id', token: '$token', status: '$status' } }, since: { $first: '$createdAt' } } },
     { $sort: { duePaise: -1 } },
-  ]);
+  ])).map(({ _id, ...r }) => ({ ...r, _id: _id.phone, branch: _id.branch })); // what is owed to each branch is a separate line: each is paid at its own UPI ID
   const langs = new Map((await Customer.find({ phone: { $in: rows.map((r) => r._id) }, lang: 'ta' }).select('phone lang').lean()).map((c) => [c.phone, c.lang]));
   res.json(rows.map((r) => {
     const payUrl = `${origin(req)}/b/${r.orders[0].token}`;
     return {
-      phone: r._id, name: r.name, duePaise: r.duePaise, since: r.since,
+      phone: r._id, branch: r.branch, name: r.name, duePaise: r.duePaise, since: r.since,
       orders: r.orders.map(({ token, ...o }) => o),
       waReminder: whatsappLink(r._id, reminderMessage(r.name, r.duePaise, r.orders.map((o) => o.no), payUrl, langs.get(r._id))),
     };
@@ -1080,15 +1164,15 @@ app.get('/api/dues', needLogin, wrap(async (req, res) => {
 // Automatic payment reminders to everyone who owes money (at most once a day per customer).
 app.post('/api/dues/remind', needLogin, needOwner, wrap(async (req, res) => {
   if (!integrations().whatsapp) throw new InputError('Set up the WhatsApp API first (see Shop settings)');
-  const rows = await Order.aggregate([
+  const rows = (await Order.aggregate([
     { $match: { balancePaise: { $gt: 0 }, status: { $ne: 'cancelled' } } }, { $sort: { createdAt: 1 } },
-    { $group: { _id: '$customerPhone', name: { $last: '$customerName' }, duePaise: { $sum: '$balancePaise' }, nos: { $push: '$orderNo' }, token: { $first: '$token' } } },
-  ]);
+    { $group: { _id: { phone: '$customerPhone', branch: { $ifNull: ['$branch', HOME] } }, name: { $last: '$customerName' }, duePaise: { $sum: '$balancePaise' }, nos: { $push: '$orderNo' }, token: { $first: '$token' } } },
+  ])).map(({ _id, ...r }) => ({ ...r, _id: _id.phone, branch: _id.branch }));
   const recent = new Set((await Customer.find({ phone: { $in: rows.map((r) => r._id) }, remindedAt: { $gt: new Date(Date.now() - 20 * 3600000) } }).select('phone').lean()).map((c) => c.phone));
   let sent = 0, failed = 0;
   for (const r of rows) {
     if (recent.has(r._id)) continue;
-    const out = await notify('payment_reminder', r._id, [r.name, rupees(r.duePaise), r.nos.join(', '), `${origin(req)}/b/${r.token}`], r.nos.join(','));
+    const out = await inBranch(r.branch, () => notify('payment_reminder', r._id, [r.name, rupees(r.duePaise), r.nos.join(', '), `${origin(req)}/b/${r.token}`], r.nos.join(',')));
     if (out?.ok) { sent++; await Customer.updateOne({ phone: r._id }, { $set: { remindedAt: new Date() } }, { upsert: true }); } else failed++;
   }
   res.json({ sent, failed, skipped: recent.size });
@@ -1100,7 +1184,7 @@ app.post('/api/orders/late/notify', needLogin, needOwner, wrap(async (req, res) 
   const late = await Order.find({ status: 'received', dueDate: { $lt: start }, $or: [{ delayNotifiedAt: null }, { delayNotifiedAt: { $lt: new Date(Date.now() - 20 * 3600000) } }] }).limit(100).lean();
   let sent = 0, failed = 0;
   for (const o of late) {
-    const r = await msg.delayed(o);
+    const r = await inBranch(branchOf(o), () => msg.delayed(o));
     if (r?.ok) { sent++; await Order.updateOne({ _id: o._id }, { $set: { delayNotifiedAt: new Date() } }); } else failed++;
   }
   res.json({ sent, failed });
@@ -1215,6 +1299,7 @@ app.get('/api/audit', needLogin, needOwner, wrap(async (req, res) => {
   if (req.query.ref) f.ref = new RegExp(`^${escRe(String(req.query.ref).trim().slice(0, 30))}`, 'i');
   if (Number(req.query.before) > 0) f.seq = { $lt: Number(req.query.before) };
   if (req.query.failed === '1') f.ok = false;
+  if (currentBranch()) f.branch = { $in: [currentBranch(), null] };
   const [rows, people] = await Promise.all([
     AuditLog.find(f).sort({ seq: -1 }).limit(100).select('-hash -prevHash').lean(),
     AuditLog.distinct('by.name', { 'by.role': { $in: ['owner', 'staff'] } }),
@@ -1226,22 +1311,32 @@ app.get('/api/audit/verify', needLogin, needOwner, wrap(async (req, res) => res.
 // ---------- going live: what is set up, what is still missing, and a one-time fresh start ----------
 // Bills made while trying the app out. More than this and it is no longer a trial, so the fresh start refuses.
 const TRIAL_MAX = 80;
+/** Customers are shared, so a trial clear may remove them only while no other branch has bills, bookings or has started for real. */
+async function onlyBranchUsed(branch) {
+  for (const { code } of BRANCHES) {
+    if (code === branch) continue;
+    const other = { branch: matchBranch(code) };
+    if ((await shop(code)).wentLiveAt || await Order.exists(other) || await Job.exists(other)) return false;
+  }
+  return true;
+}
 app.get('/api/golive', needLogin, needOwner, wrap(async (req, res) => {
   const [s, bills, bookings, staff, prices, days] = await Promise.all([
-    Settings.findById('shop').select('+backupKeyHash').lean(), Order.countDocuments(), Job.countDocuments(), User.countDocuments({ active: true, builtIn: { $ne: true } }),
+    Settings.findById('shop').select('+backupKeyHash').lean(), Order.countDocuments(), Job.countDocuments(), User.find({ active: true, builtIn: { $ne: true } }).select('role branch').lean(),
     Price.find({ active: true }).select('group name pricePaise').lean(),
     Order.aggregate([{ $group: { _id: { $dateToString: { date: '$createdAt', format: '%Y-%m-%d', timezone: 'Asia/Kolkata' } }, bills: { $sum: 1 }, paise: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 0, '$totalPaise'] } } } }, { $sort: { _id: -1 } }, { $limit: 14 }]),
   ]);
+  const own = await shop();
   const i = integrations();
   const sample = new Map(SAMPLE_PRICES.map((p) => [`${p.group}|${p.name}`, p.pricePaise]));
   const stillSample = prices.filter((p) => sample.get(`${p.group}|${p.name}`) === p.pricePaise).length;
   const backupAge = s.lastBackupAt ? (Date.now() - new Date(s.lastBackupAt)) / 3600000 : null;
   res.json({
-    wentLiveAt: s.wentLiveAt || null, bills, bookings, trialMax: TRIAL_MAX, days,
+    wentLiveAt: own.wentLiveAt || null, branchName: own.branchName || '', customersToo: await onlyBranchUsed(needBranch()), firstBill: `${branchInfo(currentBranch()).bill}-0001`, bills, bookings, trialMax: TRIAL_MAX, days,
     done: {
-      shop: Boolean(s.address && s.phone), prices: prices.length > 0 && stillSample < prices.length / 2, gst: Boolean(s.gstin && s.gstRate > 0),
-      staff: staff > 0, twoStep: Boolean(req.user.totpOn), backupKey: Boolean(s.backupKeyHash), backup: backupAge !== null && backupAge < 30,
-      whatsapp: i.whatsapp, email: i.email, google: i.google, alerts: (i.whatsapp && (s.alertPhones || []).length > 0) || (i.email && Boolean(s.alertEmail)), upi: Boolean(s.upiId), razorpay: i.payments && i.webhook && i.paymentsMode === 'live', books: Boolean(s.books?.startDate),
+      shop: Boolean(own.address && own.phone), prices: prices.length > 0 && stillSample < prices.length / 2, gst: Boolean(s.gstin && s.gstRate > 0),
+      staff: staff.some((u) => u.role !== 'owner' && worksHere(u)), twoStep: Boolean(req.user.totpOn), backupKey: Boolean(s.backupKeyHash), backup: backupAge !== null && backupAge < 30,
+      whatsapp: i.whatsapp, email: i.email, google: i.google, alerts: (i.whatsapp && (own.alertPhones || []).length > 0) || (i.email && Boolean(own.alertEmail)), upi: Boolean(own.upiId), razorpay: i.payments && i.webhook && i.paymentsMode === 'live', books: Boolean(own.books?.startDate),
     },
     info: { stillSample, priceCount: prices.length, gstRate: s.gstRate || 0, paymentsMode: i.paymentsMode },
   });
@@ -1251,18 +1346,22 @@ app.get('/api/golive', needLogin, needOwner, wrap(async (req, res) => {
 app.post('/api/golive/start', needLogin, needOwner, rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(5), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
   if (String(req.body?.confirm || '').trim().toUpperCase() !== 'START FRESH') throw new InputError('Type START FRESH to confirm');
   if (!same(pinKey(String(req.body?.pin || '').trim()), req.user.pinKey)) return res.status(400).json({ error: 'Wrong PIN' });
-  const s = await Settings.findById('shop').lean();
-  if (s.wentLiveAt) throw new InputError('This was already done. Real bills can never be cleared from the app.');
+  // One branch at a time: Tiruppur can still be trying things out after Erode has started for real.
+  const branch = needBranch();
+  if ((await shop()).wentLiveAt) throw new InputError('This was already done. Real bills can never be cleared from the app.');
   const bills = await Order.countDocuments();
   if (bills > TRIAL_MAX) throw new InputError(`There are ${bills} bills here. That is more than a trial, so they will not be deleted. Ask your developer.`);
+  const mine = { branch: matchBranch(branch) };
+  const ids = (await Order.find(mine).select('_id').lean()).map((o) => o._id);
+  const alone = await onlyBranchUsed(branch);
   const cleared = {};
-  for (const [name, M] of [['photos', GarmentPhoto], ['issues', Issue], ['bookings', Job], ['payment events', PaymentEvent], ['message log', Notice], ['cash counts', CashClose],
-    ['cash entries', CashEntry], ['expenses', Expense], ['Tally exports', TallyExport], ['customer logins', Account], ['customers', Customer], ['bills', Order]]) {
-    cleared[name] = (await M.deleteMany({})).deletedCount;
+  for (const [name, M, which] of [['photos', GarmentPhoto, { order: { $in: ids } }], ['issues', Issue, mine], ['bookings', Job, mine], ['payment events', PaymentEvent, mine], ['message log', Notice, mine], ['cash counts', CashClose, mine],
+    ['cash entries', CashEntry, mine], ['expenses', Expense, mine], ['Tally exports', TallyExport, mine], ...(alone ? [['customer logins', Account, {}], ['customers', Customer, {}]] : []), ['bills', Order, mine]]) {
+    cleared[name] = (await M.deleteMany(which)).deletedCount;
   }
-  await Counter.deleteMany({ _id: { $in: ['order', 'job', 'receipt', 'refund', 'issue', 'expense', 'cash'] } });
-  await Settings.updateOne({ _id: 'shop' }, { $set: { wentLiveAt: new Date() } });
-  shopCache = null;
+  await Counter.deleteMany({ _id: { $in: ['order', 'job', 'receipt', 'refund', 'issue', 'expense', 'cash'].map((n) => counterId(n, branch)) } });
+  await Settings.updateOne({ _id: settingsId(branch) }, { $set: { wentLiveAt: new Date() } }, { upsert: true, setDefaultsOnInsert: false });
+  resetShop();
   res.json({ ok: true, cleared, reason: Object.entries(cleared).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(', ') });
 }));
 
@@ -1278,7 +1377,7 @@ app.get('/api/reconcile', needLogin, needOwner, wrap(async (req, res) => {
       { $project: { _id: 0, orderNo: 1, token: 1, customerName: 1, status: 1, balancePaise: 1, receiptNo: '$payments.receiptNo', amountPaise: '$payments.amountPaise',
         mode: '$payments.mode', at: '$payments.at', by: '$payments.by.name', gatewayId: '$payments.gatewayId' } }]),
     PaymentEvent.find({ at: { $gte: start, $lt: end } }).sort({ at: 1 }).lean(),
-    CashClose.findOne({ day: ymd }).lean(),
+    currentBranch() ? CashClose.findOne({ day: ymd }).lean() : null,
     Order.find({ balancePaise: { $lt: 0 }, status: { $ne: 'cancelled' } }).select('orderNo customerName balancePaise token').limit(50).lean(),
     Order.aggregate([{ $match: { status: { $ne: 'cancelled' } } },
       { $project: { orderNo: 1, customerName: 1, token: 1, paidPaise: 1, totalPaise: 1, balancePaise: 1, sum: { $subtract: [{ $sum: '$payments.amountPaise' }, { $sum: '$refunds.amountPaise' }] } } },
@@ -1333,7 +1432,7 @@ app.get('/api/export/backup.json', backupAuth, wrap(async (req, res) => {
   res.set('Content-Type', 'application/json; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="washbae-backup-${istYmd()}.json"`);
   const counts = {};
-  res.write(`{"format":"washbae-backup-2","exportedAt":${EJSON.stringify(new Date())},"settings":${EJSON.stringify(await Settings.findById('shop').lean())}`);
+  res.write(`{"format":"washbae-backup-2","exportedAt":${EJSON.stringify(new Date())},"settings":${EJSON.stringify(await Settings.findById('shop').lean())},"branchsettings":${EJSON.stringify(await Settings.find({ _id: { $in: CODES.filter((c) => c !== HOME).map(settingsId) } }).lean())}`);
   for (const [name, M] of BACKUP_SETS) {
     res.write(`,"${name}":[`);
     let n = 0;
@@ -1362,15 +1461,15 @@ app.get('/api/export/:type', needLogin, needOwner, wrap(async (req, res) => {
   let rows;
   if (req.params.type === 'sales.csv') {
     const orders = await Order.find({ createdAt: { $gte: from, $lt: to } }).sort({ createdAt: 1 }).lean();
-    rows = [['Date', 'Invoice No', 'Customer', 'Phone', 'Gross', 'Discount', 'Taxable', 'GST %', 'CGST', 'SGST', 'Total', 'Paid', 'Balance', 'Status', 'Billed by']]
-      .concat(orders.map((o) => [day(o.createdAt), o.orderNo, o.customerName, o.customerPhone, paiseToAmount(o.grossPaise ?? o.totalPaise),
+    rows = [['Date', 'Branch', 'Invoice No', 'Customer', 'Phone', 'Gross', 'Discount', 'Taxable', 'GST %', 'CGST', 'SGST', 'Total', 'Paid', 'Balance', 'Status', 'Billed by']]
+      .concat(orders.map((o) => [day(o.createdAt), branchName(branchOf(o)), o.orderNo, o.customerName, o.customerPhone, paiseToAmount(o.grossPaise ?? o.totalPaise),
         paiseToAmount(o.discountPaise || 0), paiseToAmount(o.taxablePaise ?? o.totalPaise), o.gstRate || 0, paiseToAmount(o.cgstPaise || 0),
         paiseToAmount(o.sgstPaise || 0), paiseToAmount(o.totalPaise), paiseToAmount(o.paidPaise), paiseToAmount(o.balancePaise), o.status, o.createdBy?.name || '']));
   } else if (req.params.type === 'payments.csv') {
     const pay = await Order.aggregate([{ $match: { 'payments.at': { $gte: from, $lt: to } } }, { $unwind: '$payments' },
       { $match: { 'payments.at': { $gte: from, $lt: to } } }, { $sort: { 'payments.at': 1 } }]);
-    rows = [['Date', 'Time', 'Receipt No', 'Invoice No', 'Customer', 'Mode', 'Amount', 'Received by']]
-      .concat(pay.map((o) => [day(o.payments.at), new Date(o.payments.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }),
+    rows = [['Date', 'Branch', 'Time', 'Receipt No', 'Invoice No', 'Customer', 'Mode', 'Amount', 'Received by']]
+      .concat(pay.map((o) => [day(o.payments.at), branchName(branchOf(o)), new Date(o.payments.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }),
         o.payments.receiptNo || '', o.orderNo, o.customerName, o.payments.mode.toUpperCase(), paiseToAmount(o.payments.amountPaise), o.payments.by?.name || '']));
   } else throw new InputError('Unknown export');
   res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="washbae-${req.params.type.replace('.csv', '')}-${day(from)}-to-${day(to - 1)}.csv"` });
@@ -1487,7 +1586,13 @@ app.get('/api/dashboard', needLogin, needOwner, wrap(async (req, res) => {
     Job.aggregate([{ $match: { status: { $in: ['open', 'assigned'] } } }, { $group: { _id: '$type', n: { $sum: 1 } } }]),
     Order.aggregate([{ $match: { status: 'received' } }, { $group: { _id: { $ifNull: ['$stage', 'received'] }, n: { $sum: 1 } } }]),
   ]);
+  // With every branch on screen: the same day side by side.
+  const branches = currentBranch() ? null : await Promise.all(BRANCHES.map(({ code, name }) => inBranch(code, async () => {
+    const [d, due, open] = await Promise.all([dayReport(start, end), Order.aggregate([{ $match: { balancePaise: { $gt: 0 }, status: { $ne: 'cancelled' } } }, { $group: { _id: null, paise: { $sum: '$balancePaise' } } }]), Order.countDocuments({ status: { $in: ['received', 'ready'] } })]);
+    return { code, name, bills: d.bills, billedPaise: d.billedPaise, collectedPaise: Object.values(d.collected).reduce((a, b) => a + b, 0), cashPaise: d.collected.cash, duePaise: due[0]?.paise || 0, open };
+  })));
   res.json({
+    branches,
     today: { bills: today.bills, billedPaise: today.billedPaise },
     collected: { cashPaise: today.collected.cash, upiPaise: today.collected.upi + today.collected.online, cardPaise: today.collected.card },
     byStaff: today.byStaff,
@@ -1541,7 +1646,7 @@ app.post('/api/jobs/:id/assign', needLogin, wrap(async (req, res) => {
   let to;
   if (req.user.role === 'owner' && req.body?.userId) {
     const u = await User.findOne({ _id: oid(req.body.userId, 'Staff member'), active: true }).lean();
-    if (!u) throw new InputError('Staff member not found');
+    if (!u || !worksHere(u)) throw new InputError('Staff member not found');
     to = { id: u._id, name: u.name };
   } else if (req.user.role === 'owner' && req.body?.userId === null) {
     to = null;
@@ -1577,6 +1682,7 @@ app.post('/api/jobs/:id/close', needLogin, wrap(async (req, res) => {
 // ---------- customer portal: public pickup booking ----------
 // A customer who taps Book twice, retries on a bad network, or books again within 30 minutes gets the booking
 // they already have instead of a second pickup. Two copies of the same request are caught by clientId.
+const pickBranch = (v) => (isBranch(v) ? v : HOME); // pages saved on a phone before there were branches send none
 const cleanClientId = (v) => (/^[\w-]{8,64}$/.test(String(v || '')) ? String(v) : undefined);
 async function existingBooking(phone, clientId) {
   if (clientId) {
@@ -1598,6 +1704,7 @@ app.post('/api/public/book', rateLimit({ windowMs: 60 * 60 * 1000, limit: lim(5)
   const name = text(b.name, 60, 'your name', true), phone = normalizePhone(b.phone);
   const address = text(b.address, 200, 'your address', true), slot = text(b.slot, 60, 'time slot'), notes = text(b.notes, 200, 'notes');
   const clientId = cleanClientId(b.clientId);
+  return inBranch(pickBranch(b.branch), async () => {
   let job = await existingBooking(phone, clientId);
   const duplicate = Boolean(job);
   if (!job) {
@@ -1617,10 +1724,12 @@ app.post('/api/public/book', rateLimit({ windowMs: 60 * 60 * 1000, limit: lim(5)
     jobNo: job.jobNo, slot: job.slot, duplicate,
     waShop: shopPhone.length === 10 ? whatsappLink(shopPhone, `Hi Washbae, I just booked a pickup (${job.jobNo}) for ${job.slot || 'the earliest slot'}.`) : null,
   });
+  });
 }));
+const branchList = () => Promise.all(BRANCHES.map(async ({ code, name }) => { const x = await shop(code); return { code, name, address: x.address, phone: x.phone, hours: x.hours || '' }; }));
 app.get('/api/public/shop', wrap(async (req, res) => {
   const s = await shop();
-  res.json({ shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0, otp: otpEnabled(), email: emailOn(), google: googleOn(), payments: integrations().payments });
+  res.json({ branches: await branchList(), shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0, otp: otpEnabled(), email: emailOn(), google: googleOn(), payments: integrations().payments });
 }));
 
 // ---------- printable QR tag ----------
@@ -1645,7 +1754,7 @@ app.get('/tag/:id', wrap(async (req, res) => {
 const needCustomer = (req, res, next) => (req.customer ? next() : res.status(401).json({ error: 'Please log in' }));
 const custLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10), standardHeaders: true, legacyHeaders: false });
 app.get('/api/public/prices', wrap(async (req, res) => {
-  res.json(await Price.find({ active: true }).sort({ sort: 1, group: 1, name: 1 }).select('-_id group name pricePaise days').lean());
+  res.json(await inBranch(pickBranch(req.query.branch), async () => Price.find({ active: true }).sort({ sort: 1, group: 1, name: 1 }).select('-_id group name pricePaise days').lean()));
 }));
 async function customerLogin(req, res, phone) {
   const last = (await Order.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean())
@@ -1689,8 +1798,8 @@ async function ownsBill(phone, refText) {
   const t = refTries.get(phone);
   if (t && t.until > Date.now() && t.n >= lim(6)) throw new InputError('Too many tries. Please wait an hour, or ask at the shop.');
   const ref = String(refText || '').trim().toUpperCase().replace(/\s/g, '').slice(0, 12);
-  const ok = /^WB-\d+$/.test(ref) ? await Order.exists({ customerPhone: phone, orderNo: ref })
-    : /^J-\d+$/.test(ref) ? await Job.exists({ customerPhone: phone, jobNo: ref }) : null;
+  const ok = /^W[BT]-\d+$/.test(ref) ? await Order.exists({ customerPhone: phone, orderNo: ref })
+    : /^T?J-\d+$/.test(ref) ? await Job.exists({ customerPhone: phone, jobNo: ref }) : null;
   if (ok) { refTries.delete(phone); return true; }
   if (refTries.size > 5000) refTries.clear();
   refTries.set(phone, t && t.until > Date.now() ? { ...t, n: t.n + 1 } : { n: 1, until: Date.now() + 3600000 });
@@ -1739,7 +1848,7 @@ app.post('/api/my/email/verify', custLimit, wrap(async (req, res) => {
 app.get('/api/my/google', custLimit, (req, res) => {
   if (!googleOn()) return res.redirect('/my');
   const state = randomBytes(18).toString('base64url'), nonce = randomBytes(18).toString('base64url');
-  const ref = /^(WB|J)-\d{1,8}$/.test(String(req.query.ref || '')) ? req.query.ref : '';
+  const ref = /^(W[BT]|T?J)-\d{1,8}$/.test(String(req.query.ref || '')) ? req.query.ref : '';
   res.cookie('wg', `${state}|${nonce}|${req.query.link ? 1 : 0}|${ref}`, { ...COOKIE, maxAge: 10 * 60 * 1000 });
   res.redirect(googleUrl({ redirectUri: googleRedirect(req), state, nonce }));
 });
@@ -1809,19 +1918,26 @@ app.get('/api/my', needAccount, wrap(async (req, res) => {
   if (!phone) { // an email login that is not linked to a mobile number yet
     const a = req.account;
     return res.json({
-      needsPhone: true, otp: otpEnabled(), profile: { phone: '', email: a.email, name: a.name || '', claimPhone: a.claimPhone || '', addresses: [], lang: req.lang || '' },
+      needsPhone: true, branches: await branchList(), otp: otpEnabled(), profile: { phone: '', email: a.email, name: a.name || '', claimPhone: a.claimPhone || '', addresses: [], lang: req.lang || '' },
       shop: { shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0 },
       duePaise: 0, orders: [], payments: [],
-      bookings: await Job.find({ account: a._id, type: 'pickup', status: { $in: ['open', 'assigned'] } }).sort({ createdAt: -1 }).select('jobNo slot status address createdAt').lean(),
+      bookings: await Job.find({ account: a._id, type: 'pickup', status: { $in: ['open', 'assigned'] } }).sort({ createdAt: -1 }).select('jobNo slot status address createdAt branch').lean().then((l) => l.map((j) => ({ ...j, branch: branchOf(j) }))),
     });
   }
   const [c, orders, jobs] = await Promise.all([
     Customer.findOne({ phone }).lean(),
     Order.find({ customerPhone: phone }).sort({ createdAt: -1 }).limit(100)
-      .select('orderNo customerName createdAt status stage shelf totalPaise paidPaise balancePaise token payments items.qty items.name feedback dueDate address').lean(),
-    Job.find({ customerPhone: phone, type: 'pickup', status: { $in: ['open', 'assigned'] } }).sort({ createdAt: -1 }).select('jobNo slot status address createdAt').lean(),
+      .select('orderNo customerName createdAt status stage shelf totalPaise paidPaise balancePaise token payments items.qty items.name feedback dueDate address branch').lean(),
+    Job.find({ customerPhone: phone, type: 'pickup', status: { $in: ['open', 'assigned'] } }).sort({ createdAt: -1 }).select('jobNo slot status address createdAt branch').lean().then((l) => l.map((j) => ({ ...j, branch: branchOf(j) }))),
   ]);
   const duePaise = orders.filter((o) => o.status !== 'cancelled').reduce((n, o) => n + o.balancePaise, 0);
+  // Each branch is paid at its own UPI ID.
+  const pay = [];
+  for (const { code, name } of BRANCHES) {
+    const due = orders.filter((o) => o.status !== 'cancelled' && branchOf(o) === code).reduce((n, o) => n + o.balancePaise, 0);
+    const x = await shop(code);
+    if (due > 0) pay.push({ branch: code, name, duePaise: due, url: x.upiId ? upiLink(x.upiId, x.shopName, due, 'Dues') : null });
+  }
   const open = orders.filter((o) => ['received', 'ready'].includes(o.status)).map((o) => o._id);
   const deliveries = new Map((await Job.find({ order: { $in: open }, type: 'delivery', status: { $in: ['open', 'assigned'] } }).select('order status slot').lean()).map((j) => [String(j.order), { status: j.status, slot: j.slot }]));
   const logins = (await Account.find({ phone }).select('email google').lean()).map((a) => ({ email: a.email, google: a.google }));
@@ -1829,8 +1945,8 @@ app.get('/api/my', needAccount, wrap(async (req, res) => {
     profile: { phone, name: c?.name || orders[0]?.customerName || '', addresses: c?.addresses || [], promos: c?.promos !== false, lang: c?.lang || '', email: c?.email || '', emailUpdates: c?.emailUpdates !== false, logins },
     canEmail: emailOn(), canGoogle: googleOn(),
     shop: { shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0 },
-    duePaise, payAll: s.upiId && duePaise > 0 ? upiLink(s.upiId, s.shopName, duePaise, 'Dues') : null,
-    orders: orders.map(({ token, payments, items, ...o }) => ({ ...o, items: items.map((i) => ({ name: i.name, qty: i.qty })), delivery: deliveries.get(String(o._id)) || null, pdfUrl: `/b/${token}/pdf`, pieces: items.reduce((n, i) => n + i.qty, 0), billUrl: `/b/${token}` })),
+    duePaise, pay, branches: await branchList(),
+    orders: orders.map(({ token, payments, items, ...o }) => ({ ...o, branch: branchOf(o), items: items.map((i) => ({ name: i.name, qty: i.qty })), delivery: deliveries.get(String(o._id)) || null, pdfUrl: `/b/${token}/pdf`, pieces: items.reduce((n, i) => n + i.qty, 0), billUrl: `/b/${token}` })),
     payments: orders.flatMap((o) => (o.payments || []).map((p) => ({ orderNo: o.orderNo, receiptNo: p.receiptNo, amountPaise: p.amountPaise, mode: p.mode, at: p.at })))
       .sort((a, b) => new Date(b.at) - new Date(a.at)),
     bookings: jobs,
@@ -1856,6 +1972,7 @@ app.post('/api/my/book', needAccount, rateLimit({ windowMs: 60 * 60 * 1000, limi
   if (!phone) throw new InputError('Add your mobile number first');
   const c = req.customer ? await Customer.findOne({ phone }).lean() : { name: req.account.name };
   const clientId = cleanClientId(b.clientId);
+  return inBranch(pickBranch(b.branch), async () => {
   const found = await existingBooking(phone, clientId);
   if (found) return res.json({ jobNo: found.jobNo, slot: found.slot, duplicate: true });
   const { job, fresh } = await createBooking({
@@ -1868,12 +1985,14 @@ app.post('/api/my/book', needAccount, rateLimit({ windowMs: 60 * 60 * 1000, limi
   later(() => msg.pickup(job));
   later(() => msg.shop('pickup booking', job.jobNo, job.customerName, job.customerPhone, `${job.slot || 'earliest slot'} · ${job.address}${job.notes ? ` · ${job.notes}` : ''}`));
   res.status(201).json({ jobNo: job.jobNo, slot: job.slot });
+  });
 }));
 // "Bring it to my door": the customer asks for home delivery of an order still with the shop.
 app.post('/api/my/orders/:orderNo/deliver', needCustomer, custLimit, wrap(async (req, res) => {
   const b = req.body || {};
   const o = await Order.findOne({ customerPhone: req.customer, orderNo: String(req.params.orderNo), status: { $in: ['received', 'ready'] } }).lean();
   if (!o) throw new InputError('This order cannot be delivered. Please call the shop.');
+  return inBranch(branchOf(o), async () => {
   const address = text(b.address, 200, 'your address', true), slot = text(b.slot, 60, 'time slot');
   if (await Job.exists({ order: o._id, type: 'delivery', status: { $in: ['open', 'assigned'] } })) throw new InputError('Home delivery is already booked for this order');
   // One request per order, even when two taps arrive together: the id is the same for both.
@@ -1885,13 +2004,14 @@ app.post('/api/my/orders/:orderNo/deliver', needCustomer, custLimit, wrap(async 
   if (!o.address) await Order.updateOne({ _id: o._id }, { $set: { address } });
   later(() => msg.shop('home delivery request', o.orderNo, o.customerName, o.customerPhone, `${slot || 'earliest slot'} · ${address}`));
   res.status(201).json({ jobNo: job.jobNo, slot: job.slot });
+  });
 }));
 app.post('/api/my/bookings/:jobNo/cancel', needAccount, custLimit, wrap(async (req, res) => {
   const mine = req.customer ? { customerPhone: req.customer } : { account: req.account._id };
   const j = await Job.findOneAndUpdate({ ...mine, jobNo: String(req.params.jobNo), type: 'pickup', status: { $in: ['open', 'assigned'] } },
     { $set: { status: 'cancelled' }, $push: { history: { status: 'cancelled', note: 'Cancelled by the customer' } } }, { new: true, lean: true });
   if (!j) throw new InputError('This pickup is already done or cancelled');
-  later(() => msg.shop('pickup cancelled', j.jobNo, j.customerName, j.customerPhone, `${j.slot || 'earliest slot'} · ${j.address}`));
+  later(() => inBranch(branchOf(j), () => msg.shop('pickup cancelled', j.jobNo, j.customerName, j.customerPhone, `${j.slot || 'earliest slot'} · ${j.address}`)));
   res.json({ jobNo: j.jobNo });
 }));
 async function saveFeedback(filter, rating, comment) {
@@ -1915,6 +2035,8 @@ app.post('/api/razorpay/webhook', wrap(async (req, res) => {
   const pay = req.body?.payload?.payment?.entity;
   const orderId = String(link?.notes?.orderId || pay?.notes?.orderId || '');
   const base = { event, paymentId: pay?.id, linkId: link?.id, orderId, method: pay?.method, via: 'webhook' };
+  const paidFor = mongoose.isValidObjectId(orderId) ? await Order.findById(orderId).select('branch').lean() : null;
+  return inBranch(paidFor ? branchOf(paidFor) : null, async () => {
   const orderNo = async () => (mongoose.isValidObjectId(orderId) ? (await Order.findById(orderId, { orderNo: 1 }).lean())?.orderNo : undefined);
   if (event === 'payment_link.paid') {
     const amount = Number(pay?.amount || link?.amount_paid);
@@ -1930,6 +2052,7 @@ app.post('/api/razorpay/webhook', wrap(async (req, res) => {
     await logPayment({ ...base, key: `${event}:${pay?.id || link?.id || Date.now()}`, outcome: 'other', amountPaise: Number(pay?.amount || link?.amount) || 0 });
   }
   res.json({ ok: true });
+  });
 }));
 
 // ---------- system health (owner) and problems reported by the app ----------
@@ -2005,7 +2128,9 @@ app.post('/api/my/issues', needCustomer, custLimit, wrap(async (req, res) => {
   const order = b.orderNo ? await Order.findOne({ customerPhone: req.customer, orderNo: String(b.orderNo) }).lean() : null;
   if (b.orderNo && !order) throw new InputError('That order is not on your account');
   const c = await Customer.findOne({ phone: req.customer }).lean();
-  const issue = await createIssue({ phone: req.customer, name: c?.name, order, topic: b.topic, message: b.message });
+  // Not about one order: it goes to the branch they used last.
+  const at = order || await Order.findOne({ customerPhone: req.customer }).sort({ createdAt: -1 }).select('branch').lean();
+  const issue = await inBranch(branchOf(at), () => createIssue({ phone: req.customer, name: c?.name, order, topic: b.topic, message: b.message }));
   res.status(201).json({ issueNo: issue.issueNo });
 }));
 app.post('/b/:token/issue', custLimit, wrap(async (req, res) => {
@@ -2034,7 +2159,7 @@ app.post('/api/issues/:id', needLogin, wrap(async (req, res) => {
   res.json(i);
 }));
 
-mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, resetShop: () => { shopCache = null; } });
+mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, resetShop });
 
 // ---------- public bill + live tracking page (the WhatsApp link) ----------
 const STAGE_LABEL = { received: 'Received', washing: 'Washing', drycleaning: 'Dry cleaning', drying: 'Drying', ironing: 'Ironing', packing: 'Packing', shelf: 'Ready' };
@@ -2112,7 +2237,7 @@ app.post('/b/:token/feedback', custLimit, wrap(async (req, res) => {
   res.redirect(303, `/b/${o.token}#rate`);
 }));
 app.get('/b/:token', wrap(async (req, res) => {
-  const s = await shop();
+  const s = await shopOnPaper();
   const o = await findByToken(String(req.params.token));
   res.set('Cache-Control', 'no-store');
   res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
@@ -2201,7 +2326,7 @@ app.get('/b/:token/photo/:id', wrap(async (req, res) => {
 app.get('/b/:token/r/:receiptNo', wrap(async (req, res) => {
   const o = await findByToken(String(req.params.token));
   const p = o?.payments?.find((x) => x.receiptNo && x.receiptNo === String(req.params.receiptNo));
-  const s = await shop();
+  const s = await shopOnPaper();
   res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
   const lang = req.lang || o?.lang || 'en';
   const e = escapeHtml;
@@ -2254,7 +2379,7 @@ app.get('/app', wrap(async (req, res) => {
 app.get('/privacy', wrap(async (req, res) => {
   const s = await shop();
   const e = escapeHtml;
-  const contact = [s.phone && `phone ${e(s.phone)}`, s.address && e(s.address)].filter(Boolean).join(' · ') || 'the shop counter';
+  const contact = (await branchList()).filter((b) => b.phone || b.address).map((b) => `${e(b.name)}: ${[b.phone && `phone ${e(b.phone)}`, b.address && e(b.address)].filter(Boolean).join(' · ')}`).join('<br>') || 'the shop counter';
   res.type('html').send(page(s, 'Privacy policy', `<h1 style="margin:8px 0 4px">Privacy policy</h1><p class="mono small">Last updated 23 December 2026</p>
   <div class="card legal">
   <p>This policy covers the ${e(s.shopName)} app and website (washbae.onrender.com), run by ${e(s.shopName)}, a laundry business.</p>
@@ -2352,6 +2477,8 @@ mongoose.connection.on('disconnected', () => { console.error('Database disconnec
 mongoose.connection.on('reconnected', () => console.error('Database reconnected'));
 mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 15000, dbName: process.env.DB_NAME || undefined })
   .then(async () => {
+    // The cash count used to be one per day; now it is one per day and branch.
+    await CashClose.collection.dropIndex('day_1').catch(() => {});
     await Promise.all([Order.init(), Price.init(), User.init(), Job.init()]);
     await Promise.all(['Expense', 'CashEntry', 'CashClose', 'ErrorLog', 'GarmentPhoto', 'Account'].map((m) => mongoose.model(m).init()));
     await shop();

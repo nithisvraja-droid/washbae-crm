@@ -17,17 +17,18 @@ export async function waitForMessage(request, phone, template) {
   return found;
 }
 
-/** An API client logged in as the owner. */
-export async function ownerApi(playwright, baseURL) {
-  const api = await playwright.request.newContext({ baseURL });
+/** An API client logged in as the owner, looking at one branch ('erode', 'tiruppur') or 'all'. */
+export async function ownerApi(playwright, baseURL, branch = 'erode') {
+  const api = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { 'X-Branch': branch } });
   const r = await api.post('/api/login', { data: { pin: '9999' } });
   expect(r.ok()).toBeTruthy();
   return api;
 }
 
 /** Logs the browser in as the owner through the real login screen. */
-export async function staffLogin(page, pin = '9999') {
+export async function staffLogin(page, pin = '9999', branch = 'Erode') {
   await page.goto('/#/login');
+  await page.locator('#lbr').getByRole('button', { name: branch, exact: true }).click();
   await page.locator('#pin').fill(pin);
   await page.getByRole('button', { name: 'Log in' }).click();
   await expect(page).toHaveURL(/#\/(dashboard|new)/);

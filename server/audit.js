@@ -4,6 +4,7 @@
 // Entries are written one at a time (a queue), so the chain stays in order even when requests overlap.
 import { createHash } from 'node:crypto';
 import { AuditLog } from './models.js';
+import { currentBranch } from './branches.js';
 
 const sortKeys = (v) => {
   if (Array.isArray(v)) return v.map(sortKeys);
@@ -17,6 +18,7 @@ export function entryText(e) {
     by: { id: e.by?.id || '', name: e.by?.name || '', role: e.by?.role || '' },
     ip: e.ip || '', ref: e.ref || '', summary: e.summary || '', ok: e.ok !== false,
     before: e.before ?? null, after: e.after ?? null,
+    ...(e.branch ? { branch: e.branch } : {}), // only when there is one, so entries from before branches still hash the same
   }));
 }
 export const hashEntry = (prevHash, e) => createHash('sha256').update(`${prevHash || ''}\n${entryText(e)}`).digest('hex');
@@ -47,7 +49,7 @@ async function write(entry) {
       // Always an object: the database keeps an empty one, and the hash must match what is read back.
       by: { id: String(entry.by?.id || entry.by?._id || ''), name: entry.by?.name || '', role: entry.by?.role || '' },
       ip: entry.ip || '', ref: entry.ref ? String(entry.ref).slice(0, 60) : '', summary: entry.summary ? String(entry.summary).slice(0, 300) : '',
-      ok: entry.ok !== false, before: plain(redact(entry.before)), after: plain(redact(entry.after)), prevHash: head.hash,
+      ok: entry.ok !== false, before: plain(redact(entry.before)), after: plain(redact(entry.after)), ...(entry.branch ? { branch: entry.branch } : {}), prevHash: head.hash,
     };
     e.hash = hashEntry(head.hash, e);
     try {
@@ -63,7 +65,8 @@ async function write(entry) {
 }
 
 /** Adds an entry. Never throws: a failed audit write is reported in the server log, not to the user. */
-export function audit(entry) {
+export function audit(given) {
+  const entry = { ...given, branch: given.branch || currentBranch() || undefined };
   const p = queue.then(() => write(entry));
   queue = p.catch((e) => { console.error('audit:', e.message); });
   return p.catch(() => null);

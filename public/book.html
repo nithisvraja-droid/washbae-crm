@@ -9,7 +9,7 @@
   <link rel="icon" href="/favicon.ico?v=3" sizes="any">
   <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=3">
   <link rel="stylesheet" href="/fonts.css">
-  <link rel="stylesheet" href="/app.css?v=27">
+  <link rel="stylesheet" href="/app.css?v=28">
   <style>
     textarea { width: 100%; padding: 13px 14px; border: 1.5px solid var(--line); border-radius: 12px; font: inherit; font-size: 16px; resize: vertical; min-height: 84px; outline: none; }
     textarea:focus { border-color: var(--pink); box-shadow: 0 0 0 3px var(--pink-soft); }
@@ -25,6 +25,7 @@
       <h1 data-t>Book a pickup</h1>
       <p class="kicker"><span data-t>We collect your clothes from your door</span> · <a href="/my" data-t>prices &amp; my orders</a></p>
       <form class="card" id="f" novalidate>
+        <div class="field" role="group" aria-labelledby="brl"><label id="brl" data-t>Which branch is near you?</label><div class="seg" id="branch"><button type="button" data-v="erode" data-t>Erode</button><button type="button" data-v="tiruppur" data-t>Tiruppur</button></div><p class="brinfo" id="brinfo"></p></div>
         <div class="field"><label for="name" data-t>Your name</label><input id="name" type="text" maxlength="60" autocomplete="name" required></div>
         <div class="field"><label for="phone" data-t>Mobile number</label><input id="phone" type="tel" inputmode="numeric" maxlength="14" autocomplete="tel" required placeholder="98429 27474"></div>
         <div class="field"><label for="address" data-t>Pickup address</label><textarea id="address" maxlength="200" autocomplete="street-address" required data-tp placeholder="Door no, street, area, landmark"></textarea></div>
@@ -48,6 +49,6 @@
       </div>
     </section>
   </main>
-  <script type="module" src="/book.js?v=13"></script>
+  <script type="module" src="/book.js?v=14"></script>
 </body>
 </html>

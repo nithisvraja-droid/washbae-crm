@@ -5,6 +5,7 @@ import { newPhone, messages, waitForMessage } from './helpers.mjs';
 test('booking a pickup: a double tap and a retry still make one booking', async ({ page, request }) => {
   const phone = newPhone();
   await page.goto('/book');
+  await page.locator('#branch').getByRole('button', { name: 'Erode' }).click();
   await page.locator('#name').fill('Booking Tester');
   await page.locator('#phone').fill(phone);
   await page.locator('#address').fill('12 Test Street, Thindal');
@@ -51,6 +52,7 @@ test('customer logs in with the WhatsApp code and books from their account', asy
 
   const addr = page.locator('#baddr');
   if (await addr.isVisible()) await addr.fill('5 Account Street, Erode');
+  await page.locator('#bbr').getByRole('button', { name: 'Erode' }).click();
   const book = page.locator('#book button.primary');
   await book.dblclick();
   await expect(page.getByText(/Pickup J-\d{4}/).first()).toBeVisible();

@@ -23,7 +23,11 @@ const blankDraft = () => ({ email: '', link: '', lang: '', photos: [], gstin: ''
 const state = {
   user: null, shop: {}, prices: null, group: null, cart: new Map(), draft: blankDraft(), fromJob: null,
   list: { view: 'active', q: '' }, banner: null, busy: false,
+  branch: null, allowed: [], branches: [{ code: 'erode', name: 'Erode', bill: 'WB' }, { code: 'tiruppur', name: 'Tiruppur', bill: 'WT' }],
 };
+const branchName = (code) => (code === 'all' ? 'Both branches' : state.branches.find((b) => b.code === code)?.name || '');
+const allBranches = () => state.branch === 'all';
+const inBoth = (doc) => (allBranches() ? ` · ${branchName(doc.branch || 'erode')}` : ''); // names the branch when both are on screen
 const isOwner = () => state.user?.role === 'owner';
 const logoSrc = () => (state.shop.logoV > 1 ? `/logo?v=${state.shop.logoV}` : /^washbae\b/i.test(state.shop.shopName || 'Washbae') ? '/brand/washbae-wordmark.png' : '');
 // Small device storage helper: never throws (private mode, full storage).
@@ -39,14 +43,15 @@ const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toS
 let pageSeq = 0;
 const stale = () => new Promise(() => {});
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, branch } = {}) {
   const seq = pageSeq;
   const leftPage = () => method === 'GET' && seq !== pageSeq;
   let res;
   try {
     res = await fetch(path, {
       method, credentials: 'same-origin',
-      headers: body ? { 'Content-Type': 'application/json' } : {},
+      // Says which branch this screen shows, so two tabs, or a bill saved offline, can never land in the wrong one.
+      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(branch || state.branch ? { 'X-Branch': branch || state.branch } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -57,14 +62,28 @@ async function api(path, { method = 'GET', body } = {}) {
   }
   const data = await res.json().catch(() => ({}));
   if (leftPage()) return stale();
+  if (data.denied === 'branch' && !branch) { // the owner moved this person to another branch
+    state.branch = null;
+    location.reload();
+    return stale();
+  }
   if (res.status === 401 && !path.startsWith('/api/login')) {
     state.user = null;
+    state.branch = null;
     location.hash = '#/login';
     throw new Error('Please log in again');
   }
-  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong'), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong'), { status: res.status, branch: data.branch });
   return data;
 }
+// Files are plain links: they need the branch in the address.
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[href^="/api/"]');
+  if (!a || !state.branch) return;
+  const u = new URL(a.href);
+  u.searchParams.set('branch', state.branch);
+  a.href = u.pathname + u.search;
+}, true);
 
 let toastTimer;
 function toast(msg, err = false) {
@@ -138,6 +157,11 @@ function shell() {
   $('#nav').classList.toggle('hidden', !on);
   document.body.classList.toggle('shell', on);
   if (!on) return;
+  const sel = $('#brsel');
+  sel.innerHTML = state.allowed.map((c) => `<option value="${c}" ${c === state.branch ? 'selected' : ''}>${c === 'all' ? 'Both' : esc(branchName(c))}</option>`).join('');
+  sel.disabled = state.allowed.length < 2;
+  sel.parentElement.classList.toggle('one', state.allowed.length < 2);
+  sel.parentElement.classList.toggle('hidden', !state.allowed.length);
   $('#role').textContent = state.user.name;
   $('#role').dataset.initials = state.user.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
   const here = location.hash.split('/')[1] || 'new';
@@ -155,7 +179,7 @@ function shell() {
   const phoneCur = phoneKeys.includes(cur) ? cur : 'more';
   const initials = $('#role').dataset.initials;
   $('#nav').innerHTML = `<a class="sbrand" href="#/${isOwner() ? 'dashboard' : 'new'}"><img src="${logoSrc() || '/brand/washbae-wordmark.png'}" alt="${esc(state.shop.shopName || 'Washbae')}"></a>
-    <div class="sshop"><b>${esc(state.shop.shopName || 'Washbae')}</b><span>${esc((state.shop.address || '').split(',').slice(-3, -1).join(',').trim() || 'Laundry & dry clean')}</span></div>`
+    <div class="sshop"><b>${esc(state.shop.shopName || 'Washbae')}</b><span>${esc(state.branch ? (allBranches() ? 'Both branches' : `${branchName(state.branch)} branch`) : 'Laundry & dry clean')}</span></div>`
     + menu.map((m) => {
       if (typeof m === 'string') return `<div class="sect">${m.slice(1)}</div>`;
       const [k, t, where] = m;
@@ -174,6 +198,20 @@ function shell() {
     }).catch(() => {});
   }
 }
+/** Shows another branch. Prices and garment lists differ, so a bill being written cannot come along. */
+async function switchBranch(code) {
+  if (state.cart.size && !confirm(`Leave the bill you are writing and open ${branchName(code)}?`)) return shell();
+  await api('/api/branch', { method: 'POST', body: { branch: code } });
+  state.branch = code;
+  state.cart.clear(); state.draft = blankDraft(); state.fromJob = null; state.bellAt = 0; lookupFor = '';
+  store.set('wb-branch', code);
+  await loadSession();
+}
+$('#brsel').onchange = (e) => act(async () => {
+  await switchBranch(e.target.value);
+  // One bill or customer belongs to the branch that was open: go to the list instead.
+  if (/^#\/(order|customer)\//.test(location.hash)) location.hash = location.hash.startsWith('#/order') ? '#/orders' : '#/customers'; else await route();
+}).finally(() => { if (state.user) shell(); });
 // Search from anywhere: bill number, customer name or phone. Press / to jump to it.
 $('#gsearch').onsubmit = (e) => {
   e.preventDefault();
@@ -203,6 +241,7 @@ $('#logout').onclick = () => act(async () => {
   await api('/api/logout', { method: 'POST' });
   store.del('wb-session');
   state.user = null;
+  state.branch = null;
   location.hash = '#/login';
 });
 
@@ -216,44 +255,66 @@ async function route() {
   shell();
   window.scrollTo(0, 0);
   const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system, racks, reconcile, activity, issues, golive };
-  try { await (pages[page] || newBill)(); } catch (e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
+  const one = ONE_BRANCH[page === 'books' && arg === 'setup' ? 'booksetup' : page];
+  if (allBranches() && one) return pickBranch(one);
+  try { await (pages[page] || newBill)(); } catch (e) {
+    // A scanned tag or a link to the other branch's bill: go there if this person works there too.
+    if (e.branch && state.allowed.includes(e.branch) && !state.cart.size) {
+      try { await switchBranch(e.branch); toast(`Opened ${branchName(e.branch)}`); return route(); } catch { /* show the message below */ }
+    }
+    view.innerHTML = `<p class="empty">${esc(e.message)}</p>`;
+  }
+}
+// Screens that only make sense for one branch: a drawer, a price list, a rack.
+const ONE_BRANCH = { new: 'New bill', prices: 'Price list', cashbook: 'Cash and bank', stock: 'Stock', racks: 'Rack board', settings: 'Shop settings', golive: 'Go live', booksetup: 'Books setup' };
+function pickBranch(title) {
+  view.innerHTML = `<div class="phead"><div><h1>${title}</h1><p class="kicker">Each branch has its own. Which one?</p></div></div>
+    <div class="row brpick">${state.branches.map((b) => `<button class="btn" type="button" data-b="${b.code}">${esc(b.name)}</button>`).join('')}</div>`;
+  $$('.brpick button').forEach((x) => (x.onclick = () => act(async () => { await switchBranch(x.dataset.b); await route(); })));
 }
 window.addEventListener('hashchange', route);
 
 // ---------- login ----------
 function login() {
+  // Remembers the last branch on this device; the first time, nothing is picked for them.
+  let pick = state.branches.some((b) => b.code === store.get('wb-branch', '')) ? store.get('wb-branch', '') : '';
   view.innerHTML = `
     <div class="loginwrap"><section class="loginbrand">
       <img src="/brand/washbae-logo-light.png" alt="Washbae" class="lbl">
       <div><p class="lt">Shop management for ${esc(state.shop.shopName || 'Washbae')}</p>
       <ul><li>Counter billing with GST, receipts and WhatsApp bills</li><li>Facility stations, racks, pickups and deliveries</li><li>Payments, refunds, cash book and Tally export</li><li>Activity log of every change</li></ul></div>
-      <small>${esc(state.shop.address || '')}</small>
+      <small>${state.branches.map((b) => esc(b.name)).join(' and ')}</small>
     </section>
     <div class="login">
       ${logoSrc() ? `<img class="loginlogo" src="${logoSrc() === '/brand/washbae-wordmark.png' ? '/brand/washbae-logo.png' : logoSrc()}" alt="${esc(state.shop.shopName || 'Washbae')}">` : ''}
       <h1>Sign in</h1>
-      <p class="kicker">Enter your PIN to open the shop system</p>
+      <p class="kicker">Choose your branch and enter your PIN</p>
       <form class="card" id="f">
+        <div class="field" role="group" aria-label="Branch"><label>Branch</label>${seg('lbr', state.branches.map((b) => [b.code, b.name]), pick)}</div>
         <div class="field"><label for="pin">PIN</label><input id="pin" class="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="20" required></div>
         <p id="err" class="mono" style="color:var(--warn);font-size:13px;min-height:1em;margin:0 0 10px"></p>
         <button class="btn primary block">Log in</button>
       </form>
       <p class="mono muted" style="font-size:12px;text-align:center;margin:16px 0 0">Staff and owner login · each PIN is personal</p>
     </div></div>`;
-  $('#pin').focus();
+  bindSeg('lbr', (b) => { pick = b; $('#err').textContent = ''; $('#pin').focus(); });
+  if (pick) $('#pin').focus();
   $('#f').onsubmit = (e) => {
     e.preventDefault();
-    $('#err').textContent = '';
+    $('#err').textContent = pick ? '' : 'Choose your branch: Erode or Tiruppur';
+    if (!pick) return;
     act(async () => {
-      const r = await api('/api/login', { method: 'POST', body: { pin: $('#pin').value } }).catch((err) => { $('#err').textContent = err.message; throw err; });
-      if (r.need2fa) return twoStepLogin(r.ticket);
+      state.branch = null;
+      const r = await api('/api/login', { method: 'POST', body: { pin: $('#pin').value, branch: pick } }).catch((err) => { $('#err').textContent = err.message; throw err; });
+      store.set('wb-branch', pick);
+      if (r.need2fa) return twoStepLogin(r.ticket, pick);
       await loadSession();
       location.hash = isOwner() ? '#/dashboard' : '#/new';
     });
   };
 }
 // Second step: the 6-digit code from the authenticator app (or a backup code).
-function twoStepLogin(ticket) {
+function twoStepLogin(ticket, branch) {
   $('#f').innerHTML = `
     <div class="field"><label for="otp">6-digit code from your authenticator app</label><input id="otp" class="pin" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="9" required></div>
     <p class="mono muted" style="font-size:12px;margin:-4px 0 10px">Lost your phone? Type one of your backup codes instead.</p>
@@ -264,7 +325,7 @@ function twoStepLogin(ticket) {
     e.preventDefault();
     $('#err').textContent = '';
     act(async () => {
-      await api('/api/login/2fa', { method: 'POST', body: { ticket, code: $('#otp').value } }).catch((err) => { $('#err').textContent = err.message; throw err; });
+      await api('/api/login/2fa', { method: 'POST', body: { ticket, code: $('#otp').value, branch } }).catch((err) => { $('#err').textContent = err.message; throw err; });
       await loadSession();
       location.hash = isOwner() ? '#/dashboard' : '#/new';
     });
@@ -294,7 +355,7 @@ async function photoStore(mode, fn) {
   } finally { db.close(); }
 }
 const pendingPhotos = () => photoStore('readonly', (st) => st.getAll()).catch(() => []);
-const keepPhoto = (p) => photoStore('readwrite', (st) => st.put(p));
+const keepPhoto = (p) => photoStore('readwrite', (st) => st.put({ ...p, branch: p.branch || state.branch }));
 const dropPhoto = (key) => photoStore('readwrite', (st) => st.delete(key)).catch(() => {});
 
 /** Shrinks a camera picture to a JPEG of at most 1100 px. Drawing it again also removes the GPS position. */
@@ -342,11 +403,13 @@ async function sendPhotos() {
     for (const p of await pendingPhotos()) {
       if (!p.orderId) continue; // its bill is still waiting on this phone
       try {
-        await api(`/api/orders/${p.orderId}/photos`, { method: 'POST', body: { key: p.key, image: p.image, note: p.note } });
+        await api(`/api/orders/${p.orderId}/photos`, { method: 'POST', body: { key: p.key, image: p.image, note: p.note }, branch: p.branch });
         await dropPhoto(p.key);
         sent += 1;
       } catch (e) {
         if (e.offline || !state.user || e.status >= 500) break; // try again later
+        if (e.branch && state.allowed.includes(e.branch)) { await keepPhoto({ ...p, branch: e.branch }); continue; } // taken with both branches on screen
+        if (e.status === 403) continue; // the other branch's: it goes up when someone from there logs in
         await dropPhoto(p.key); // refused for good (for example, too many photos)
         toast(`A photo was not saved: ${e.message}`, true);
       }
@@ -384,7 +447,7 @@ async function newBill(arg) {
   if (job && !d.phone) Object.assign(d, { name: job.customerName, phone: job.customerPhone, address: job.address });
   const canDisc = state.user.canDiscount;
   view.innerHTML = `
-    <div class="phead"><div><h1>New bill</h1><p class="kicker">${job ? `Pickup ${esc(job.jobNo)} · billing at the door` : `Counter billing · ${fmtDate(Date.now())}`}</p></div></div>
+    <div class="phead"><div><h1>New bill</h1><p class="kicker">${job ? `Pickup ${esc(job.jobNo)} · billing at the door` : `${state.branch ? `${esc(branchName(state.branch))} branch` : 'Counter billing'} · ${fmtDate(Date.now())}`}</p></div></div>
     <div class="pos"><div class="pos-main">
     <div class="card"><div class="ctitle">Customer</div>
       <div class="field"><label for="cphone">Mobile number</label><input id="cphone" type="tel" inputmode="numeric" maxlength="14" placeholder="10-digit mobile number" value="${esc(d.phone)}"></div>
@@ -541,7 +604,7 @@ async function saveBill() {
     if (!e.offline) throw e;
     // No internet: keep the bill on this phone; it syncs by itself and keeps the time it was made.
     const preview = billPreview(body);
-    queueAdd({ clientId: body.clientId, offlineAt: body.offlineAt, body, preview, by: state.user.name });
+    queueAdd({ clientId: body.clientId, offlineAt: body.offlineAt, body, preview, by: state.user.name, branch: state.branch, shopAt: { place: state.shop.place || state.shop.address, phone: state.shop.phone } });
     clear();
     toast(stored ? 'No internet: bill saved on this phone. It will sync by itself.' : 'Bill saved on this phone, but the photos could not be kept.', !stored);
     if (printPrefs().auto) printReceipt(receiptFromQueued(queue().find((x) => x.clientId === body.clientId)));
@@ -588,7 +651,7 @@ const orderCard = (o) => {
   const where = o.status === 'received' && o.stage && o.stage !== 'received' ? ` · ${STAGE_NAME[o.stage]}` : o.status === 'ready' && o.shelf ? ` · Shelf ${esc(o.shelf)}` : '';
   return `<a class="o" href="#/order/${o._id}">
     <div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${esc(o.customerName)}</span><span class="pill ${o.status}">${STATUS[o.status]}</span></div>
-    <div class="l2"><span>${pieces(o)} pcs · ${rupees(o.totalPaise)}${o.balancePaise > 0 ? ` · <span class="bal">due ${rupees(o.balancePaise)}</span>` : ''}${where}</span>
+    <div class="l2"><span>${allBranches() ? `${branchName(o.branch || 'erode')} · ` : ''}${pieces(o)} pcs · ${rupees(o.totalPaise)}${o.balancePaise > 0 ? ` · <span class="bal">due ${rupees(o.balancePaise)}</span>` : ''}${where}</span>
       <span class="due ${late ? 'late' : ''}">${['delivered', 'cancelled'].includes(o.status) ? '' : (late ? 'Late · ' : 'By ') + fmtDate(o.dueDate)}</span></div>
   </a>`;
 };
@@ -598,7 +661,7 @@ const orderRow = (o) => {
   const stage = o.status === 'received' ? (STAGE_NAME[o.stage] || 'Received') : o.status === 'ready' ? (o.shelf ? `Shelf ${esc(o.shelf)}` : 'On shelf') : '';
   return `<tr data-href="#/order/${o._id}" tabindex="0">
     <td><a class="no" href="#/order/${o._id}">${esc(o.orderNo)}</a></td>
-    <td><b class="nm">${esc(o.customerName)}</b><small class="muted">${esc(o.customerPhone || '')}</small></td>
+    <td><b class="nm">${esc(o.customerName)}</b><small class="muted">${esc(o.customerPhone || '')}${inBoth(o)}</small></td>
     <td class="muted">${fmtDate(o.createdAt)}</td>
     <td class="r">${pieces(o)}</td>
     <td class="r">${rupees(o.totalPaise)}</td>
@@ -637,7 +700,7 @@ const historyText = (h) => {
 function photoStrip(list = [], canAdd = false) {
   if (!list.length && !canAdd) return '';
   return `<div class="phs" style="margin-top:12px">${list.map((p, i) => `<a class="ph" href="/api/photos/${p._id}" target="_blank" rel="noopener" title="${fmtTime(p.at)}${p.by?.name ? ` by ${esc(p.by.name)}` : ''}">
-      <img src="/api/photos/${p._id}" loading="lazy" alt="${esc(p.note) || `Photo ${i + 1}`}">${isOwner() && canAdd ? `<button type="button" class="x" data-pdel="${p._id}" aria-label="Delete photo ${i + 1}">×</button>` : ''}<small>${esc(p.note || fmtTime(p.at))}</small></a>`).join('')}
+      <img src="/api/photos/${p._id}?branch=${state.branch || ''}" loading="lazy" alt="${esc(p.note) || `Photo ${i + 1}`}">${isOwner() && canAdd ? `<button type="button" class="x" data-pdel="${p._id}" aria-label="Delete photo ${i + 1}">×</button>` : ''}<small>${esc(p.note || fmtTime(p.at))}</small></a>`).join('')}
     ${canAdd && list.length < PHOTO_MAX ? `<button type="button" class="phadd" data-padd>${ICON.camera}<span>${list.length ? 'Add another' : 'Add a photo'}</span></button>` : ''}</div>`;
 }
 function wireOrderPhotos(id, count) {
@@ -1031,7 +1094,7 @@ async function dues() {
     <div class="list">${rows.map((r) => `
       <div class="o">
         <div class="l1"><span><b>${esc(r.name)}</b> · <a class="mono" href="tel:+91${esc(r.phone)}">${esc(r.phone)}</a></span><span class="bal mono">${rupees(r.duePaise)}</span></div>
-        <div class="l2"><span>${r.orders.map((o) => `<a href="#/order/${o.id}">${esc(o.no)}</a>`).join(', ')}</span><span>since ${fmtDate(r.since)}</span></div>
+        <div class="l2"><span>${r.orders.map((o) => `<a href="#/order/${o.id}">${esc(o.no)}</a>`).join(', ')}</span><span>since ${fmtDate(r.since)}${inBoth(r)}</span></div>
         <a class="btn wa block" style="margin-top:10px" href="${esc(r.waReminder)}" target="_blank" rel="noopener">Send reminder on WhatsApp</a>
       </div>`).join('') || '<p class="empty">No pending dues.</p>'}</div>`;
   $('#remindAll') && ($('#remindAll').onclick = () => act(async () => {
@@ -1093,6 +1156,12 @@ async function dashboard() {
       <a class="kpi" href="#/facility"><span class="klab">In process</span><b class="kval">${inProcess}</b><span class="ksub">${d.dueToday} due today${d.overdue.length ? ` <em class="down">${d.overdue.length} late</em>` : ''}</span></a>
     </section>
 
+    ${d.branches ? `<section class="panel flushp" id="brcmp">
+      <div class="phd"><h2>Branches today</h2><span class="muted">Tap a branch to open it</span></div>
+      <div class="tblx"><table class="tbl data"><thead><tr><th>Branch</th><th class="r">Bills</th><th class="r">Billed</th><th class="r">Collected</th><th class="r">Cash</th><th class="r">Pending dues</th><th class="r">In shop</th></tr></thead><tbody>
+        ${d.branches.map((b) => `<tr data-br="${b.code}" tabindex="0"><td><b>${esc(b.name)}</b></td><td class="r">${b.bills}</td><td class="r"><b>${rupees(b.billedPaise)}</b></td><td class="r">${rupees(b.collectedPaise)}</td><td class="r">${rupees(b.cashPaise)}</td><td class="r">${rupees(b.duePaise)}</td><td class="r">${b.open}</td></tr>`).join('')}
+      </tbody></table></div></section>` : ''}
+
     <section class="panel">
       <div class="phd"><h2>Where the clothes are</h2><a href="#/facility">Open facility board</a></div>
       <div class="flow">${pipe.map((p) => `<a class="fs ${p.n ? 'has' : ''} ${p.k === 'ready' ? 'end' : ''}" href="${p.k === 'ready' ? '#/racks' : '#/facility'}">
@@ -1134,6 +1203,10 @@ async function dashboard() {
   $$('tr[data-href]').forEach((tr) => {
     tr.onclick = () => (location.hash = tr.dataset.href);
     tr.onkeydown = (e) => { if (e.key === 'Enter') location.hash = tr.dataset.href; };
+  });
+  $$('tr[data-br]').forEach((tr) => {
+    tr.onclick = () => act(async () => { await switchBranch(tr.dataset.br); await route(); });
+    tr.onkeydown = (e) => { if (e.key === 'Enter') tr.onclick(); };
   });
   $('#lateMsg') && ($('#lateMsg').onclick = () => act(async () => {
     if (!confirm('Send a "taking a little longer" WhatsApp message to every customer with a late order?')) return;
@@ -1457,7 +1530,8 @@ async function prices() {
   const groups = [...new Set(all.map((p) => p.group))];
   view.innerHTML = `
     <h1>price <b class="p">list</b></h1>
-    <p class="kicker">Changes apply to new bills only</p>
+    <p class="kicker">${esc(branchName(state.branch))} branch. Changes apply to new bills only</p>
+    ${state.branches.filter((b) => b.code !== state.branch).map((b) => `<button class="btn sm" type="button" data-copy="${b.code}">Copy prices from ${esc(b.name)}</button>`).join('')}
     ${groups.map((g) => `<h2>${esc(g)}</h2><div class="card" style="padding:4px 14px">
       <div class="prow" style="padding-bottom:4px"><span class="mono muted" style="font-size:11px">ITEM</span><span class="mono muted" style="font-size:11px">PRICE ₹</span><span class="mono muted" style="font-size:11px">DAYS</span><span class="mono muted" style="font-size:11px">ON</span></div>
       ${all.filter((p) => p.group === g).map((p) => `
@@ -1481,6 +1555,14 @@ async function prices() {
     state.prices = null;
     toast('Saved');
   });
+  $$('[data-copy]').forEach((b) => (b.onclick = () => act(async () => {
+    const from = branchName(b.dataset.copy);
+    if (!confirm(`Replace the ${branchName(state.branch)} prices with the ${from} ones? Items only ${branchName(state.branch)} has stay as they are. Old bills do not change.`)) return;
+    const r = await api('/api/prices/copy', { method: 'POST', body: { from: b.dataset.copy } });
+    state.prices = null;
+    toast(r.changed ? `${r.changed} price${r.changed === 1 ? '' : 's'} copied from ${from}` : 'The two price lists are already the same');
+    await prices();
+  })));
   $$('.prow[data-id] input').forEach((inp) => (inp.onchange = () => save(inp.closest('.prow'), { [inp.dataset.f]: inp.value.trim() })));
   $$('.prow[data-id] .sw').forEach((b) => (b.onclick = async () => {
     const row = b.closest('.prow');
@@ -1501,15 +1583,17 @@ async function prices() {
 }
 
 // ---------- owner: staff ----------
+const branchOptions = (on) => [...state.branches.map((b) => [b.code, b.name]), ['both', 'Both branches']].map(([v, t]) => `<option value="${v}" ${v === on ? 'selected' : ''}>${esc(t)}</option>`).join('');
 async function staff() {
   const team = await api('/api/staff');
   view.innerHTML = `
     <h1>your <b class="p">team</b></h1>
-    <p class="kicker">Each person logs in with their own PIN</p>
+    <p class="kicker">Each person logs in with their own PIN, at the branch you choose here</p>
     <div class="card" style="padding:4px 14px">${team.map((u) => `
       <div class="srow ${u.active ? '' : 'off'}">
         <div class="nm"><b>${esc(u.name)}</b><span class="mono muted">${u.role === 'owner' ? 'Owner' : 'Staff'}${u.builtIn ? ' · PIN set in Render' : ''}</span></div>
-        ${u.role === 'owner' ? '' : `
+        ${u.role === 'owner' ? '<span class="mini">Both branches</span>' : `
+        <select class="brs" data-br="${u._id}" aria-label="Branch of ${esc(u.name)}">${branchOptions(u.branch)}</select>
         <span class="mini"><button type="button" class="sw ${u.canDiscount ? 'on' : ''}" data-disc="${u._id}" aria-label="Allow discounts for ${esc(u.name)}"></button>Discount</span>
         <span class="mini"><button type="button" class="sw ${u.canEdit ? 'on' : ''}" data-edit="${u._id}" aria-label="Allow ${esc(u.name)} to change saved bills"></button>Edit bills</span>
         <span class="mini"><button type="button" class="sw ${u.active ? 'on' : ''}" data-active="${u._id}" aria-label="${esc(u.name)} can log in"></button>Active</span>
@@ -1519,6 +1603,7 @@ async function staff() {
     <form class="card" id="add">
       <div class="row"><div class="field"><label for="sn">Name</label><input id="sn" type="text" maxlength="40" required></div>
         <div class="field"><label for="sp">PIN (4–8 digits)</label><input id="sp" type="password" inputmode="numeric" maxlength="8" required autocomplete="new-password"></div></div>
+      <div class="field"><label for="sbr">Works at</label><select id="sbr" required>${allBranches() ? '<option value="">Choose…</option>' : ''}${branchOptions(allBranches() ? '' : state.branch)}</select></div>
       <label class="mini" style="margin-bottom:12px"><input id="sd" type="checkbox"> Can give discounts</label>
       <button class="btn primary block">Add staff member</button>
     </form>`;
@@ -1526,6 +1611,7 @@ async function staff() {
   $$('[data-disc]').forEach((b) => (b.onclick = () => patch(b.dataset.disc, { canDiscount: !b.classList.contains('on') }, 'Saved')));
   $$('[data-edit]').forEach((b) => (b.onclick = () => patch(b.dataset.edit, { canEdit: !b.classList.contains('on') }, 'Saved')));
   $$('[data-active]').forEach((b) => (b.onclick = () => patch(b.dataset.active, { active: !b.classList.contains('on') }, 'Saved')));
+  $$('select[data-br]').forEach((x) => (x.onchange = () => patch(x.dataset.br, { branch: x.value }, 'Saved')));
   $$('[data-pin]').forEach((b) => (b.onclick = () => {
     const pin = prompt('New PIN for this person (4–8 digits):');
     if (pin) patch(b.dataset.pin, { pin }, 'PIN changed');
@@ -1533,7 +1619,7 @@ async function staff() {
   $('#add').onsubmit = (e) => {
     e.preventDefault();
     act(async () => {
-      await api('/api/staff', { method: 'POST', body: { name: $('#sn').value, pin: $('#sp').value, canDiscount: $('#sd').checked } });
+      await api('/api/staff', { method: 'POST', body: { name: $('#sn').value, pin: $('#sp').value, branch: $('#sbr').value, canDiscount: $('#sd').checked } });
       toast('Staff member added');
       await staff();
     });
@@ -1543,18 +1629,16 @@ async function staff() {
 // ---------- owner: shop settings ----------
 async function settings() {
   const s = await api('/api/settings');
-  const bookUrl = `${location.origin}/book`;
+  const here = branchName(state.branch);
+  const bookUrl = `${location.origin}/book${state.branch && state.branch !== 'erode' ? `?branch=${state.branch}` : ''}`;
   view.innerHTML = `
     <h1>shop <b class="p">settings</b></h1>
     <p class="kicker">Printed on every bill</p>
     <form class="card" id="f">
-      <div class="field"><label for="sname">Shop name</label><input id="sname" type="text" maxlength="60" value="${esc(s.shopName)}" required></div>
+      <div class="ctitle">${esc(here)} branch</div>
       <div class="field"><label for="saddr">Address</label><input id="saddr" type="text" maxlength="200" value="${esc(s.address)}"></div>
       <div class="row"><div class="field"><label for="sphone">Shop phone</label><input id="sphone" type="tel" maxlength="20" value="${esc(s.phone)}"></div>
         <div class="field"><label for="supi">UPI ID</label><input id="supi" type="text" maxlength="60" placeholder="washbae@okaxis" value="${esc(s.upiId)}"></div></div>
-      <div class="field"><label for="sgstin">GSTIN (leave empty if not registered)</label><input id="sgstin" type="text" maxlength="15" value="${esc(s.gstin)}" style="text-transform:uppercase"></div>
-      <div class="row"><div class="field"><label for="srate">GST rate</label><select id="srate">${[0, 5, 12, 18].map((r) => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r ? `${r}%` : 'No GST'}</option>`).join('')}</select></div>
-        <div class="field"><label for="sincl">Prices</label><select id="sincl"><option value="1" ${s.gstInclusive !== false ? 'selected' : ''}>Include GST</option><option value="0" ${s.gstInclusive === false ? 'selected' : ''}>GST added on top</option></select></div></div>
       <div class="field"><label for="salert">Alert numbers (WhatsApp, up to 3, comma separated)</label><input id="salert" type="text" inputmode="tel" maxlength="60" placeholder="98429 27474" value="${esc((s.alertPhones || []).join(', '))}"></div>
       <div class="field"><label for="semail">Alert email (every booking, order and online payment)</label><input id="semail" type="email" maxlength="120" autocapitalize="none" placeholder="shop@gmail.com" value="${esc(s.alertEmail || '')}"></div>
       <p class="mono muted" style="font-size:11px;margin:-6px 0 12px">WhatsApp alerts start once WhatsApp is connected, email alerts once email is connected.</p>
@@ -1562,6 +1646,11 @@ async function settings() {
       <div class="field"><label for="sfoot">Bill footer</label><input id="sfoot" type="text" maxlength="200" value="${esc(s.billFooter)}"></div>
       <div class="row"><div class="field"><label for="sracks">Racks for ready orders</label><input id="sracks" type="text" maxlength="400" placeholder="A1-A20, B1-B20" value="${esc(compactRacks(s.racks?.labels || []))}"></div>
         <div class="field" style="max-width:140px"><label for="sper">Orders per rack</label><input id="sper" type="number" min="1" max="50" value="${s.racks?.perRack || 3}"></div></div>
+      <div class="ctitle" style="margin-top:20px">Both branches</div>
+      <div class="field"><label for="sname">Shop name</label><input id="sname" type="text" maxlength="60" value="${esc(s.shopName)}" required></div>
+      <div class="field"><label for="sgstin">GSTIN (leave empty if not registered)</label><input id="sgstin" type="text" maxlength="15" value="${esc(s.gstin)}" style="text-transform:uppercase"></div>
+      <div class="row"><div class="field"><label for="srate">GST rate</label><select id="srate">${[0, 5, 12, 18].map((r) => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r ? `${r}%` : 'No GST'}</option>`).join('')}</select></div>
+        <div class="field"><label for="sincl">Prices</label><select id="sincl"><option value="1" ${s.gstInclusive !== false ? 'selected' : ''}>Include GST</option><option value="0" ${s.gstInclusive === false ? 'selected' : ''}>GST added on top</option></select></div></div>
       <button class="btn primary block">Save settings</button>
     </form>
     ${brandCard(s)}
@@ -1848,7 +1937,7 @@ async function activity() {
       <button class="btn black block" id="verify" type="button" style="margin-top:12px">Check the log has not been tampered with</button><p id="vres" class="mono" style="font-size:13px;margin:8px 0 0"></p></div>
     <div class="list">${r.rows.length ? r.rows.map((e) => `
       <div class="card audit ${e.ok === false ? 'bad' : ''}">
-        <div class="l1"><b>${esc(e.action)}</b><span class="mono muted">${fmtTime(e.at)}</span></div>
+        <div class="l1"><b>${esc(e.action)}</b><span class="mono muted">${fmtTime(e.at)}${allBranches() && e.branch ? ` · ${esc(branchName(e.branch))}` : ''}</span></div>
         <div class="mono muted" style="font-size:12px">${esc(e.by?.name || 'system')}${e.by?.role && e.by.role !== 'customer' ? ` (${esc(e.by.role)})` : ''}${e.ref ? ` · ${esc(e.ref)}` : ''}${e.ip ? ` · ${esc(e.ip)}` : ''} · #${e.seq}</div>
         ${e.summary ? `<div style="font-size:13px;margin-top:4px">${esc(e.summary)}</div>` : ''}
         ${e.before && Object.keys(e.before).length ? `<details><summary>Before → after</summary><div class="diff"><div><b>Before</b>${show(e.before)}</div><div><b>After</b>${show(e.after)}</div></div></details>`
@@ -1894,7 +1983,7 @@ async function golive() {
   const all = steps.flatMap(([, l]) => l);
   const n = all.filter(([k]) => g.done[k]).length;
   view.innerHTML = `
-    <div class="phead"><div><h1>Go live</h1><p class="kicker">${n} of ${all.length} steps done${live ? `, day ${live} since you started for real` : ''}</p></div></div>
+    <div class="phead"><div><h1>Go live</h1><p class="kicker">${g.branchName ? `${esc(g.branchName)} branch: ` : ''}${n} of ${all.length} steps done${live ? `, day ${live} since you started for real` : ''}</p></div></div>
     <div class="gbar" role="img" aria-label="${n} of ${all.length} done"><i style="width:${Math.round((n / all.length) * 100)}%"></i></div>
     <div class="card" style="margin-top:14px"><b>Paid hosting</b><p class="muted" style="margin:4px 0 10px;font-size:13.5px">On the free plan the app sleeps after 15 quiet minutes, and the next person waits up to a minute. The app cannot check this for you. In Render, open washbae, then Settings, Instance Type, and choose Starter.</p>
       <a class="btn" href="https://dashboard.render.com" target="_blank" rel="noopener">Open Render</a></div>
@@ -1907,8 +1996,8 @@ async function golive() {
       <p class="muted" style="font-size:12.5px;margin:10px 0 0">If a day does not match, open <a href="#/activity">Activity log</a> for that day to see what was changed, cancelled or refunded.</p></div>`
     : `
     <h2>Start for real</h2>
-    <div class="card"><p style="margin:0 0 10px;font-size:14px">This deletes everything entered while trying the app: <b>${g.bills} bill${g.bills === 1 ? '' : 's'}</b>, ${g.bookings} booking${g.bookings === 1 ? '' : 's'}, their payments, customers, photos, expenses and cash entries. Your first real bill will be WB-0001.</p>
-      <p style="margin:0 0 12px;font-size:14px">Prices, staff, settings, suppliers, stock and the activity log stay. It works once and cannot be undone. Import your customer list after this, not before.</p>
+    <div class="card"><p style="margin:0 0 10px;font-size:14px">This deletes everything entered in ${esc(g.branchName || 'this branch')} while trying the app: <b>${g.bills} bill${g.bills === 1 ? '' : 's'}</b>, ${g.bookings} booking${g.bookings === 1 ? '' : 's'}, their payments, photos, expenses and cash entries${g.customersToo ? ', and all customers' : ''}. Your first real bill will be ${esc(g.firstBill)}. The other branch is not touched.</p>
+      <p style="margin:0 0 12px;font-size:14px">Prices, staff, settings, suppliers, stock${g.customersToo ? '' : ', customers (the other branch uses them)'} and the activity log stay. It works once and cannot be undone. Import your customer list after this, not before.</p>
       <details id="freshBox"><summary class="btn">Clear the test data</summary>
         <ol style="margin:14px 0;padding-left:20px;line-height:1.8;font-size:14px"><li><a href="/api/export/backup.json" id="freshBk">Download a copy of everything</a> first.</li><li>Type START FRESH and your PIN.</li></ol>
         <div class="row"><div><label for="fconf">Type START FRESH</label><input id="fconf" type="text" autocomplete="off"></div><div><label for="fpin">Your PIN</label><input id="fpin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></div></div>
@@ -1921,8 +2010,8 @@ async function golive() {
     $('#fpin').oninput = ready;
     $('#fgo').onclick = () => act(async () => {
       try { await api('/api/golive/start', { method: 'POST', body: { confirm: $('#fconf').value, pin: $('#fpin').value } }); } catch (x) { $('#ferr').textContent = x.message; throw x; }
-      setQueue([]);
-      toast('Test data cleared. The next bill is WB-0001.');
+      setQueue(queue().filter((x) => (x.branch || 'erode') !== state.branch));
+      toast(`Test data cleared. The next bill is ${g.firstBill}.`);
       await golive();
     });
   }
@@ -2146,7 +2235,7 @@ async function booksGst() {
     <div class="card">${g.b2cs.length ? `<table class="tbl"><tr><th>Rate</th><th class="r">Bills</th><th class="r">Taxable</th><th class="r">CGST</th><th class="r">SGST</th></tr>${g.b2cs.map((x) => tr([`${x.rate}%`, x.count, rupees(x.taxablePaise), rupees(x.cgstPaise), rupees(x.sgstPaise)])).join('')}</table>` : none('No GST bills this month.')}</div>
     <h2>SAC summary and documents</h2>
     <div class="card">${g.hsn.map((x) => `<div class="kv"><span>SAC ${esc(x.sac)} · ${x.rate}% · ${x.count} bills</span><span class="mono">${rupees(x.taxablePaise)} + ${rupees(x.cgstPaise + x.sgstPaise)}</span></div>`).join('') || none('Nothing to report.')}
-      ${g.docs ? `<div class="kv"><span>Bill numbers used</span><span class="mono">${esc(g.docs.from)} to ${esc(g.docs.to)} · ${g.docs.total} (${g.docs.cancelled} cancelled)</span></div>` : ''}
+      ${g.docs.map((x) => `<div class="kv"><span>Bill numbers used</span><span class="mono">${esc(x.from)} to ${esc(x.to)} · ${x.total} (${x.cancelled} cancelled)</span></div>`).join('')}
       ${g.nonGstCount ? `<p class="mono muted" style="font-size:12px;margin:8px 0 0">${g.nonGstCount} bills worth ${rupees(g.nonGstPaise)} had no GST and are left out.</p>` : ''}</div>
     <h2>Input tax credit · ${g.itc.length}</h2>
     <div class="card">${g.itc.length ? `<table class="tbl"><tr><th>Supplier</th><th class="r">Bill</th><th class="r">Taxable</th><th class="r">GST</th></tr>${g.itc.map((x) => tr([`${esc(x.name)}<br><small class="muted">${esc(x.gstin)}</small>`, esc(x.billNo), rupees(x.taxablePaise), rupees(x.cgstPaise + x.sgstPaise + x.igstPaise)])).join('')}</table>` : none('No purchase bills with GST credit this month.')}
@@ -2250,7 +2339,7 @@ async function syncQueue({ quiet = false } = {}) {
   try {
     for (const item of q) {
       try {
-        const made = await api('/api/orders', { method: 'POST', body: item.body });
+        const made = await api('/api/orders', { method: 'POST', body: item.body, branch: item.branch });
         if (made?._id) await linkPhotos(item.clientId, made._id).catch(() => {});
         setQueue(queue().filter((x) => x.clientId !== item.clientId));
         synced += 1;
@@ -2285,7 +2374,7 @@ async function queued(arg) {
     <div class="list" style="margin-top:12px">${q.map((x) => `
       <div class="o${x.clientId === arg ? ' hl' : ''}">
         <div class="l1"><span><b class="mono">${esc(x.tempNo)}</b> · ${esc(x.preview.name)} · <span class="mono">${esc(x.preview.phone)}</span></span><span class="mono"><b>${rupees(x.preview.total)}</b></span></div>
-        <div class="l2"><span>${x.preview.items.reduce((n, i) => n + i.qty, 0)} pcs · saved ${fmtTime(x.offlineAt)}${x.by ? ` by ${esc(x.by)}` : ''}</span>${x.preview.paid ? `<span>paid ${rupees(x.preview.paid)} ${esc((x.preview.mode || '').toUpperCase())}</span>` : ''}</div>
+        <div class="l2"><span>${x.preview.items.reduce((n, i) => n + i.qty, 0)} pcs · saved ${fmtTime(x.offlineAt)}${x.by ? ` by ${esc(x.by)}` : ''}${x.branch ? ` · ${esc(branchName(x.branch))}` : ''}</span>${x.preview.paid ? `<span>paid ${rupees(x.preview.paid)} ${esc((x.preview.mode || '').toUpperCase())}</span>` : ''}</div>
         ${x.error ? `<div class="l2"><span style="color:var(--warn)">Could not sync: ${esc(x.error)}</span></div>` : ''}
         <div class="row" style="margin-top:10px"><button class="btn" data-print="${esc(x.clientId)}">Print slip</button>${x.error ? `<button class="btn ghost" data-drop="${esc(x.clientId)}">Remove</button>` : ''}</div>
       </div>`).join('')}</div>`;
@@ -2302,9 +2391,9 @@ async function queued(arg) {
 // ---------- receipts for thermal printers (58 / 80 mm) ----------
 const printPrefs = () => ({ width: 58, method: 'system', auto: false, qr: true, copies: 1, ...store.get('wb-printer', {}) });
 function receiptFromOrder(o) {
-  const s = state.shop;
+  const s = { ...state.shop, ...o.shopAt };
   return {
-    shop: s.shopName || 'Washbae', head: [s.address, s.phone && `Ph: ${s.phone}`, o.gstin && `GSTIN: ${o.gstin}`, s.hours && `Open ${s.hours}`].filter(Boolean),
+    shop: s.shopName || 'Washbae', head: [s.place || s.address, s.phone && `Ph: ${s.phone}`, o.gstin && `GSTIN: ${o.gstin}`, s.hours && `Open ${s.hours}`].filter(Boolean),
     title: o.gstPaise > 0 ? 'TAX INVOICE' : 'BILL', no: o.orderNo, date: o.createdAt,
     customer: o.customerName, phone: o.customerPhone, custGstin: o.customerGstin,
     items: o.items.map((i) => ({ name: i.name, qty: i.qty, unitPaise: i.unitPaise, linePaise: i.linePaise })),
@@ -2314,10 +2403,10 @@ function receiptFromOrder(o) {
   };
 }
 function receiptFromQueued(x) {
-  const s = state.shop;
+  const s = { ...state.shop, ...x.shopAt };
   const p = x.preview;
   return {
-    shop: s.shopName || 'Washbae', head: [s.address, s.phone && `Ph: ${s.phone}`].filter(Boolean), title: 'PROVISIONAL SLIP', no: x.tempNo, date: x.offlineAt,
+    shop: s.shopName || 'Washbae', head: [s.place || s.address, s.phone && `Ph: ${s.phone}`].filter(Boolean), title: 'PROVISIONAL SLIP', no: x.tempNo, date: x.offlineAt,
     customer: p.name, phone: p.phone, items: p.items, grossPaise: p.gross, discountPaise: p.discount, gstRate: p.gst ? s.gstRate : 0, gstPaiseTotal: p.gst,
     totalPaise: p.total, paidPaise: p.paid, balancePaise: p.total - p.paid, foot: 'Saved offline. Your final bill number comes on WhatsApp/SMS once we are back online.', provisional: true,
   };
@@ -2505,7 +2594,7 @@ function wirePrinterCard() {
   $('#pauto').onchange = (e) => save({ auto: e.target.checked });
   $('#pqr').onchange = (e) => save({ qr: e.target.checked });
   $('#ptest').onclick = () => printReceipt({
-    shop: state.shop.shopName || 'Washbae', head: [state.shop.address, state.shop.phone && `Ph: ${state.shop.phone}`].filter(Boolean), title: 'TEST PRINT', no: 'WB-TEST', date: new Date(),
+    shop: state.shop.shopName || 'Washbae', head: [state.shop.place || state.shop.address, state.shop.phone && `Ph: ${state.shop.phone}`].filter(Boolean), title: 'TEST PRINT', no: 'WB-TEST', date: new Date(),
     customer: 'Test customer', phone: '98420 00000', items: [{ name: 'Shirt - Wash & Iron', qty: 2, unitPaise: 3000, linePaise: 6000 }], grossPaise: 6000, discountPaise: 0, gstRate: 0,
     totalPaise: 6000, paidPaise: 0, balancePaise: 6000, link: `${location.origin}/my`, foot: 'If this looks right, the printer is ready.',
   });
@@ -2614,9 +2703,10 @@ async function openScanned(raw) {
   if (order) return (location.hash = `#/order/${order[1]}`);
   const bill = t.match(/\/b\/([A-Za-z0-9_-]{10,})/);
   if (bill) { const r = await api(`/api/orders/by-token/${bill[1]}`); return (location.hash = `#/order/${r._id}`); }
-  const no = t.match(/WB-\d+/i);
+  const no = t.match(/W[BT]-\d+/i);
   if (no) {
-    const rows = await api(`/api/orders?view=all&q=${encodeURIComponent(no[0].toUpperCase())}`);
+    const its = state.branches.find((b) => b.bill === no[0].slice(0, 2).toUpperCase())?.code;
+    const rows = await api(`/api/orders?view=all&q=${encodeURIComponent(no[0].toUpperCase())}`, { branch: state.allowed.includes(its) ? its : undefined });
     const hit = rows.find((o) => o.orderNo === no[0].toUpperCase());
     if (hit) return (location.hash = `#/order/${hit._id}`);
   }
@@ -2778,13 +2868,18 @@ async function loadSession() {
     const s = await api('/api/session');
     state.user = s.user;
     state.shop = s.shop || {};
-    store.set('wb-session', { user: s.user, shop: s.shop || {} });
+    if (s.branches) state.branches = s.branches;
+    state.branch = s.branch || null;
+    state.allowed = s.allowed || [];
+    store.set('wb-session', { user: s.user, shop: s.shop || {}, branch: state.branch, allowed: state.allowed });
   } catch (e) {
     // Offline: keep working with the last session on this device so bills can still be made.
     const c = e.offline ? store.get('wb-session', null) : null;
     if (!c?.user) throw e;
     state.user = c.user;
     state.shop = c.shop || {};
+    state.branch = c.branch || null;
+    state.allowed = c.allowed || [];
   }
   state.prices = null;
   document.body.classList.toggle('staging', Boolean(state.shop.staging));
@@ -2792,12 +2887,13 @@ async function loadSession() {
   if (mark) mark.innerHTML = `${logoSrc() ? `<img class="wordmark" src="${logoSrc()}" alt="${esc(state.shop.shopName || 'Washbae')}">` : esc(state.shop.shopName || 'Washbae')}<b>CRM</b>`;
 }
 async function loadPrices() {
+  const key = state.branch && state.branch !== 'erode' ? `wb-prices-${state.branch}` : 'wb-prices';
   try {
     const p = await api('/api/prices');
-    store.set('wb-prices', p);
+    store.set(key, p);
     return p;
   } catch (e) {
-    const c = store.get('wb-prices', null);
+    const c = store.get(key, null);
     if (e.offline && c) return c;
     throw e;
   }

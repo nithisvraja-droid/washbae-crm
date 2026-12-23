@@ -1,4 +1,4 @@
-import { tr, itemName, dateText, pageLang, hasLang, setPageLang, SLOTS } from '/i18n.js?v=2';
+import { tr, itemName, dateText, pageLang, hasLang, setPageLang, SLOTS } from '/i18n.js?v=3';
 let lang = pageLang();
 const T = (x, v) => tr(lang, x, v);
 const plural = (n, one, many) => T(n === 1 ? one : many, { n });
@@ -19,7 +19,13 @@ const fmtDate = (d) => dateText(lang, new Date(d).toLocaleDateString('en-IN', { 
 const STATUS = { received: 'In process', ready: 'Ready', delivered: 'Delivered', cancelled: 'Cancelled' };
 const STAGE = { received: 'Received', washing: 'Washing', drycleaning: 'Dry cleaning', drying: 'Drying', ironing: 'Ironing', packing: 'Packing' };
 const statusText = (o) => T(o.status === 'received' ? STAGE[o.stage] || 'Received' : STATUS[o.status]);
-let prices = null;
+const prices = {}; // one price list per branch
+let branches = []; // [{ code, name, address, phone, hours }]
+const branchLabel = (code) => T(branches.find((b) => b.code === code)?.name || '');
+// The branch to suggest: where they were last, else the one used on this phone, else they choose.
+let near = '';
+try { near = [new URLSearchParams(location.search).get('branch'), localStorage.getItem('wb-my-branch')].find(Boolean) || ''; } catch { /* private mode */ }
+const branchSeg = (id, on) => `<div class="seg" id="${id}">${branches.map((b) => `<button type="button" data-v="${b.code}" class="${b.code === on ? 'on' : ''}">${T(b.name)}</button>`).join('')}</div>`;
 
 async function api(path, { method = 'GET', body } = {}) {
   const r = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
@@ -59,6 +65,7 @@ async function login(err = '') {
   signedIn = false;
   $('#out').classList.add('hidden');
   shopInfo = shopInfo || await api('/api/public/shop').catch(() => ({}));
+  branches = shopInfo.branches || [];
   const ref = new URLSearchParams(location.search).get('ref') || '';
   const otp = !!shopInfo.otp;
   const mail = !!shopInfo.email, google = !!shopInfo.google;
@@ -196,6 +203,7 @@ function addPhone(d) {
 function bookForm(p) {
   return `<h2>${T('Book a pickup')}</h2>
     <form class="card" id="book">
+      ${branches.length > 1 ? `<div class="field" role="group" aria-label="${T('Branch')}"><label>${T('Which branch is near you?')}</label>${branchSeg('bbr', near)}</div>` : ''}
       ${p.name ? '' : `<div class="field"><label for="bname">${T('Your name')}</label><input id="bname" type="text" maxlength="60" autocomplete="name" required></div>`}
       <div class="field"><label for="baddr">${T('Pickup address')}</label>
         ${p.addresses.length ? `<select id="bsel">${p.addresses.map((a, i) => `<option value="${i}">${esc(a)}</option>`).join('')}<option value="new">${T('+ New address')}</option></select>` : ''}
@@ -209,13 +217,14 @@ function bookForm(p) {
 }
 const slotOptions = () => Object.keys(SLOTS).map((x) => `<option value="${x}" ${x === '3 – 6 pm' ? 'selected' : ''}>${dateText(lang, x)}</option>`).join('');
 const bookingList = (list) => (list.length ? `<div class="list" id="bookings" style="margin-top:10px">${list.map((j) => `<div class="o"><div class="l1"><b>${T('Pickup {no}', { no: esc(j.jobNo) })}</b><span class="pill">${T(j.status === 'assigned' ? 'Assigned' : 'Booked')}</span></div>
-      <div class="l2"><span>${esc(j.slot ? dateText(lang, j.slot) : T('Earliest slot'))}</span><button class="link" type="button" data-cancel="${esc(j.jobNo)}">${T('Cancel')}</button></div></div>`).join('')}</div>` : '');
+      <div class="l2"><span>${esc(branchLabel(j.branch) ? `${branchLabel(j.branch)} · ` : '')}${esc(j.slot ? dateText(lang, j.slot) : T('Earliest slot'))}</span><button class="link" type="button" data-cancel="${esc(j.jobNo)}">${T('Cancel')}</button></div></div>`).join('')}</div>` : '');
 function wireBooking(p) {
   $$('[data-cancel]').forEach((b) => (b.onclick = async () => {
     if (!confirm(T('Cancel this pickup?'))) return;
     try { await api(`/api/my/bookings/${encodeURIComponent(b.dataset.cancel)}/cancel`, { method: 'POST' }); toast(T('Pickup cancelled')); await account(); } catch (x) { toast(x.message); }
   }));
   if (!$('#book')) return;
+  $$('#bbr button').forEach((b) => (b.onclick = () => { near = b.dataset.v; $$('#bbr button').forEach((x) => x.classList.toggle('on', x === b)); $('#berr').textContent = ''; }));
   const sel = $('#bsel');
   if (sel) sel.onchange = () => $('#baddr').classList.toggle('hidden', sel.value !== 'new');
   const bookId = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^\w-]/g, '');
@@ -223,11 +232,13 @@ function wireBooking(p) {
     e.preventDefault();
     const btn = $('#book button.primary');
     if (btn.disabled) return;
+    if (branches.length > 1 && !branches.some((b) => b.code === near)) { $('#berr').textContent = T('Please choose a branch first.'); return; }
     btn.disabled = true;
     $('#berr').textContent = '';
     const address = sel && sel.value !== 'new' ? p.addresses[Number(sel.value)] : $('#baddr').value;
     try {
-      const r = await api('/api/my/book', { method: 'POST', body: { name: $('#bname')?.value || undefined, address, slot: `${$('#bday').value}, ${$('#btime').value}`, notes: $('#bnotes').value, clientId: bookId } });
+      const r = await api('/api/my/book', { method: 'POST', body: { name: $('#bname')?.value || undefined, address, slot: `${$('#bday').value}, ${$('#btime').value}`, notes: $('#bnotes').value, branch: near || undefined, clientId: bookId } });
+      try { localStorage.setItem('wb-my-branch', near); } catch { /* private mode */ }
       const nm = $('#bname')?.value.trim();
       if (p.phone && ((!sel && address.trim() && !p.addresses.includes(address.trim())) || nm)) await api('/api/my/profile', { method: 'PATCH', body: { ...(address.trim() && !p.addresses.includes(address.trim()) ? { addresses: [address.trim()] } : {}), ...(nm ? { name: nm } : {}) } }).catch(() => {});
       toast(T(r.duplicate ? 'You already have pickup {no} booked' : 'Pickup {no} booked', { no: r.jobNo }));
@@ -250,7 +261,7 @@ function orderBox(o) {
   const live = ['received', 'ready'].includes(o.status);
   const due = o.balancePaise > 0 && o.status !== 'cancelled';
   return `<div class="o" data-no="${esc(o.orderNo)}">
-        <div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${fmtDate(o.createdAt)}</span><span class="pill ${o.status}">${statusText(o)}</span></div>
+        <div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${fmtDate(o.createdAt)}${branchLabel(o.branch) ? ` · ${esc(branchLabel(o.branch))}` : ''}</span><span class="pill ${o.status}">${statusText(o)}</span></div>
         ${live ? `${steps(o)}<p class="when">${o.status === 'ready' ? T('Ready to collect') : T('Ready by {date}', { date: fmtDate(o.dueDate) })}</p>` : ''}
         <p class="what">${o.items.map((i) => `${i.qty} × ${esc(itemName(lang, i.name))}`).join(', ')}</p>
         <div class="l2"><span>${T('{n} pcs', { n: o.pieces })} · ${rupees(o.totalPaise)}${due ? ` · <b class="bal">${T('{amount} due', { amount: rupees(o.balancePaise) })}</b>` : ''}</span><span class="acts"><a href="${esc(o.pdfUrl)}" target="_blank" rel="noopener">PDF</a><a href="${esc(o.billUrl)}">${due ? T('Pay / track') : esc(T('Bill & tracking'))}</a></span></div>
@@ -281,13 +292,14 @@ function wireHome(p) {
   }));
 }
 
-async function drawPrices() {
-  prices = prices || await api('/api/public/prices').catch(() => []);
-  const groups = [...new Set(prices.map((p) => p.group))];
+async function drawPrices(at = branches.some((b) => b.code === near) ? near : branches[0]?.code || '') {
+  prices[at] = prices[at] || await api(`/api/public/prices${at ? `?branch=${at}` : ''}`).catch(() => []);
+  const groups = [...new Set(prices[at].map((p) => p.group))];
   const box = $('#prices');
   if (!box || !groups.length) return;
-  box.innerHTML = `<h2>${T('Price list')}</h2>${groups.map((g, i) => `<details class="card" style="margin-bottom:10px" ${i === 0 ? 'open' : ''}><summary>${esc(itemName(lang, g))}</summary><div class="plist">
-    ${prices.filter((p) => p.group === g).map((p) => `<div class="kv"><span>${esc(itemName(lang, p.name))} <small class="muted mono">· ${plural(p.days, '{n} day', '{n} days')}</small></span><b class="mono">${rupees(p.pricePaise)}</b></div>`).join('')}</div></details>`).join('')}`;
+  box.innerHTML = `<h2>${T('Price list')}</h2>${branches.length > 1 ? `<div style="margin-bottom:12px">${branchSeg('pbr', at)}</div>` : ''}${groups.map((g, i) => `<details class="card" style="margin-bottom:10px" ${i === 0 ? 'open' : ''}><summary>${esc(itemName(lang, g))}</summary><div class="plist">
+    ${prices[at].filter((p) => p.group === g).map((p) => `<div class="kv"><span>${esc(itemName(lang, p.name))} <small class="muted mono">· ${plural(p.days, '{n} day', '{n} days')}</small></span><b class="mono">${rupees(p.pricePaise)}</b></div>`).join('')}</div></details>`).join('')}`;
+  $$('#pbr button').forEach((b) => (b.onclick = () => drawPrices(b.dataset.v)));
 }
 
 function days() {
@@ -304,6 +316,8 @@ async function account() {
   $('#out').classList.remove('hidden');
   const p = d.profile;
   signedIn = true;
+  branches = d.branches || [];
+  if (!branches.some((b) => b.code === near)) near = d.orders?.[0]?.branch || '';
   // First visit on this phone: use the language the customer chose before (or the counter chose for them).
   if (d.needsPhone) return addPhone(d);
   if (p.lang && !hasLang() && p.lang !== lang) { lang = p.lang; setPageLang(lang); header(); }
@@ -316,7 +330,7 @@ async function account() {
     <div class="card dark hero">
       <div class="k">${T('To pay')}</div><div class="v"><b>${rupees(d.duePaise)}</b></div>
       <div class="mono" style="font-size:12px;color:#bdbdc4">${plural(active.length, '{n} order in progress', '{n} orders in progress')}</div>
-      ${d.payAll ? `<a class="btn primary block" style="margin-top:12px" href="${esc(d.payAll)}">${T('Pay {amount} by UPI', { amount: rupees(d.duePaise) })}</a>` : ''}
+      ${d.pay.filter((x) => x.url).map((x) => `<a class="btn primary block" style="margin-top:12px" href="${esc(x.url)}">${d.pay.length > 1 ? T('Pay {amount} to {branch} by UPI', { amount: rupees(x.duePaise), branch: T(x.name) }) : T('Pay {amount} by UPI', { amount: rupees(x.duePaise) })}</a>`).join('')}
     </div>
 
     ${active.length ? `<h2>${T('In progress')}</h2><div class="list" id="live">${active.map(orderBox).join('')}</div>` : ''}

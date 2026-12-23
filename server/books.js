@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import {
   Order, User, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, Settings, nextExpenseNo, nextCashNo,
 } from './models.js';
+import { currentBranch, needBranch, allowedBranches, settingsId, BRANCH_BOOKS } from './branches.js';
 import { InputError, parseRupees, istDateRange, istYmd, csvRow, paiseToAmount } from './bill.js';
 import {
   CATEGORIES, CATEGORY, CORE_LEDGERS, ENTRY_TYPES, ledgerNames, gstin, splitGst, cashBook, profitAndLoss, gstSummary,
@@ -47,7 +48,7 @@ export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, re
     const owner = req.user.role === 'owner';
     const [suppliers, team, stock] = await Promise.all([
       Supplier.find({ active: true }).sort({ name: 1 }).lean(),
-      owner ? User.find({ active: true }).sort({ name: 1 }).select('name role').lean() : [],
+      owner ? User.find({ active: true }).sort({ name: 1 }).select('name role branch').lean().then((l) => l.filter((u) => !currentBranch() || allowedBranches(u).includes(currentBranch()))) : [],
       StockItem.find({ active: true }).sort({ name: 1 }).lean(),
     ]);
     res.json({
@@ -209,6 +210,7 @@ export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, re
     return cashBook({ openingCashPaise: b.openingCashPaise || 0, openingBankPaise: b.openingBankPaise || 0, from, to, orders, expenses, entries });
   }
   app.get('/api/cashbook', needLogin, needOwner, wrap(async (req, res) => {
+    needBranch(); // each branch has its own drawer
     const { from, to } = range(req, 93);
     const book = await bookData(from, to);
     const day = istYmd(new Date(to.getTime() - 1));
@@ -236,6 +238,7 @@ export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, re
   }));
   // End of day: count the drawer; any difference is booked so the books match the cash in hand.
   app.post('/api/cash-close', needLogin, needOwner, wrap(async (req, res) => {
+    needBranch();
     const day = String(req.body?.day || istYmd());
     const { start, end } = istDateRange(day);
     if (start > new Date()) throw new InputError('That day has not started yet');
@@ -319,7 +322,7 @@ export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, re
       ['GSTR-1 HSN/SAC summary'], ['SAC', 'Description', 'UQC', 'Total value', 'Rate', 'Taxable value', 'CGST', 'SGST'],
       ...g.hsn.map((x) => [x.sac, 'Laundry and dry cleaning services', x.uqc, A(x.valuePaise), x.rate, A(x.taxablePaise), A(x.cgstPaise), A(x.sgstPaise)]), [],
       ['GSTR-1 documents issued'], ['Nature', 'From', 'To', 'Total', 'Cancelled'],
-      ...(g.docs ? [['Invoices for outward supply', g.docs.from, g.docs.to, g.docs.total, g.docs.cancelled]] : []), [],
+      ...g.docs.map((x) => ['Invoices for outward supply', x.from, x.to, x.total, x.cancelled]), [],
       ['Input tax credit (purchase bills with supplier GSTIN; check against GSTR-2B)'], ['Supplier GSTIN', 'Supplier', 'Bill number', 'Bill date', 'For', 'Bill value', 'Rate', 'Taxable value', 'CGST', 'SGST', 'IGST'],
       ...g.itc.map((x) => [x.gstin, x.name, x.billNo, d(x.date), x.category, A(x.valuePaise), x.rate, A(x.taxablePaise), A(x.cgstPaise), A(x.sgstPaise), A(x.igstPaise)]), [],
       ['GSTR-3B (estimate)'], ['Head', 'Taxable value', 'IGST', 'CGST', 'SGST'],
@@ -398,7 +401,11 @@ export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, re
       for (const [k, v] of Object.entries(b.ledgers)) if (allowed.has(k)) clean[k] = text(v, 60, 'ledger name', true);
       set['books.ledgers'] = clean;
     }
-    await Settings.updateOne({ _id: 'shop' }, { $set: set });
+    // Where a branch's cash book starts is its own; ledgers, SAC and the Tally company are the same everywhere.
+    const own = {}, shared = {};
+    for (const [k, v] of Object.entries(set)) (k.replace('books.', '') in BRANCH_BOOKS ? own : shared)[k] = v;
+    if (Object.keys(own).length) await Settings.updateOne({ _id: settingsId(needBranch()) }, { $set: own }, { upsert: true, setDefaultsOnInsert: false });
+    if (Object.keys(shared).length) await Settings.updateOne({ _id: 'shop' }, { $set: shared });
     resetShop();
     res.json({ ok: true });
   }));

@@ -89,7 +89,7 @@ test('GST summary: B2B, B2C by rate, SAC summary, document range, ITC and set-of
   assert.equal(g.b2b[0].taxablePaise, 20000);
   assert.deepEqual(g.b2cs, [{ rate: 18, count: 1, taxablePaise: 10000, cgstPaise: 900, sgstPaise: 900 }]);
   assert.equal(g.hsn[0].sac, '9997'); assert.equal(g.hsn[0].taxablePaise, 30000);
-  assert.deepEqual(g.docs, { from: 'WB-0001', to: 'WB-0004', total: 4, cancelled: 1 });
+  assert.deepEqual(g.docs, [{ from: 'WB-0001', to: 'WB-0004', total: 4, cancelled: 1 }]);
   assert.equal(g.nonGstCount, 1);
   assert.deepEqual(g.out, { taxablePaise: 30000, cgstPaise: 2700, sgstPaise: 2700, igstPaise: 0 });
   assert.equal(g.itc.length, 2);

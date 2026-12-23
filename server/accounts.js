@@ -184,7 +184,10 @@ export function gstSummary({ orders = [], expenses = [], sac = '9997' }) {
     hsnMap.set(o.gstRate, r);
   }
   const hsn = [...hsnMap.values()];
-  const docs = all.length ? { from: all[0].orderNo, to: all[all.length - 1].orderNo, total: all.length, cancelled: all.filter((o) => o.status === 'cancelled').length } : null;
+  // GSTR-1 wants each run of bill numbers listed separately; each branch has its own.
+  const series = new Map();
+  for (const o of all) { const k = String(o.orderNo).replace(/-?\d+$/, ''); series.set(k, [...(series.get(k) || []), o]); }
+  const docs = [...series.values()].map((l) => ({ from: l[0].orderNo, to: l[l.length - 1].orderNo, total: l.length, cancelled: l.filter((o) => o.status === 'cancelled').length }));
   const nonGst = orders.filter((o) => o.status !== 'cancelled' && !(o.gstPaise > 0));
 
   const itc = expenses.filter((e) => live(e) && e.itc && e.supplier?.gstin && e.gstRate > 0).map((e) => ({

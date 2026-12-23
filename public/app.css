@@ -698,3 +698,20 @@ body.staging .top { top: 22px; }
 #freshBox summary::-webkit-details-marker { display: none; }
 @media (max-width: 1099px) { .pos-side { margin-top: 12px; } }
 .note { border: 1px solid var(--gold-line); background: var(--gold-soft); border-radius: 12px; padding: 12px 14px; font-size: 14px; }
+
+/* Branch: the switch in the header, the choice screen, and who works where */
+.brsel { position: relative; display: inline-flex; align-items: center; margin: 0; color: var(--gold-ink); }
+.brsel.hidden { display: none; }
+.brsel svg { position: absolute; left: 10px; width: 15px; height: 15px; pointer-events: none; }
+.brsel select { width: auto; max-width: 168px; min-height: 0; height: 36px; padding: 0 28px 0 30px; border-radius: 99px; border: 1px solid var(--line); background-color: var(--surface); font-size: 13px; font-weight: 600; color: var(--ink); text-overflow: ellipsis; }
+.brsel.one select { appearance: none; background-image: none; padding-right: 13px; opacity: 1; cursor: default; }
+.brpick { max-width: 460px; }
+.brpick .btn { min-height: 64px; font-size: 16px; }
+.srow .brs { width: auto; min-height: 0; height: 34px; padding: 0 28px 0 10px; font-size: 13px; }
+.tblx { overflow-x: auto; }
+tr[data-br] { cursor: pointer; }
+.brinfo { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+#lbr button, #branch button, #bbr button { min-height: 42px; font-size: 14.5px; }
+#lbr button.on, #branch button.on, #bbr button.on { background: var(--gold-soft); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--gold-ink); }
+@media (max-width: 1099px) { body.shell .top .brand b { display: none; } body.shell .who { gap: 6px; } body.shell #role { display: none; } body.shell #logout { white-space: nowrap; padding: 6px 2px; font-size: 13px; } .brsel select { max-width: 108px; height: 34px; padding-left: 27px; padding-right: 22px; font-size: 12.5px; } .brsel svg { left: 9px; } }
+@media (max-width: 379px) { body.shell .themebtn { display: none; } }

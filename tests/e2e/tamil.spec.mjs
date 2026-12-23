@@ -6,7 +6,7 @@ const TAMIL = /[\u0B80-\u0BFF]/;
 
 test('booking in Tamil: page, confirmation and WhatsApp are Tamil; the shop still reads the slot in English', async ({ page, request, playwright, baseURL }) => {
   const phone = newPhone();
-  await page.goto('/book');
+  await page.goto('/book?branch=erode');
   await page.locator('#lang').click();
   await expect(page.getByRole('heading', { name: 'பிக்அப் பதிவு' })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('lang', 'ta');

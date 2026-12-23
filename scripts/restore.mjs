@@ -58,6 +58,7 @@ for (const k of sets) {
 if (data.settings) {
   const { _id, ...rest } = data.settings;
   await db.collection('settings').updateOne({ _id: 'shop' }, { $set: rest }, { upsert: true });
+  for (const { _id: id, ...own } of data.branchsettings || []) await db.collection('settings').updateOne({ _id: id }, { $set: own }, { upsert: true });
   console.log('Restored shop settings (WhatsApp/Razorpay keys must be entered again).');
 }
 await client.close();
