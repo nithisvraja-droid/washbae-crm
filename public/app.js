@@ -18,7 +18,7 @@ const STATUS = { received: 'In process', ready: 'Ready', delivered: 'Delivered',
 const STAGES = [['washing', 'Washing'], ['drycleaning', 'Dry clean'], ['drying', 'Drying'], ['ironing', 'Ironing'], ['packing', 'Packing'], ['shelf', 'Shelf']];
 const STAGE_NAME = { received: 'Received', washing: 'Washing', drycleaning: 'Dry clean', drying: 'Drying', ironing: 'Ironing', packing: 'Packing', shelf: 'On shelf' };
 const MODES = ['cash', 'upi', 'card'];
-const blankDraft = () => ({ gstin: '', name: '', phone: '', adv: '', mode: 'cash', discount: '', address: '', notes: '', verified: false });
+const blankDraft = () => ({ lang: '', photos: [], gstin: '', name: '', phone: '', adv: '', mode: 'cash', discount: '', address: '', notes: '', verified: false });
 
 const state = {
   user: null, shop: {}, prices: null, group: null, cart: new Map(), draft: blankDraft(), fromJob: null,
@@ -62,7 +62,7 @@ async function api(path, { method = 'GET', body } = {}) {
     location.hash = '#/login';
     throw new Error('Please log in again');
   }
-  if (!res.ok) throw new Error(data.error || 'Something went wrong');
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong'), { status: res.status });
   return data;
 }
 
@@ -104,6 +104,8 @@ function totals(gross, discount) {
 
 const SVG = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICON = {
+  camera: SVG('<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/>'),
+  golive: SVG('<path d="M5 19c1-3 2-4 4-5M9 14l-2-2c1-5 5-9 12-9 0 7-4 11-9 12z"/><circle cx="14.5" cy="8.5" r="1.5"/>'),
   expenses: SVG('<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>'),
   system: SVG('<path d="M3 12h4l3-7 4 14 3-7h4"/>'),
   activity: SVG('<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/>'),
@@ -146,7 +148,7 @@ function shell() {
     ? ['#Operations', ['dashboard', 'Today', 'both'], ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'x'],
       '#Customers & money', ['customers', 'Customers', 'x'], ['dues', 'Dues', 'x'], '#Insights', ['analytics', 'Analytics', 'x'], ['reports', 'Reports', 'x'],
       '#Accounts', ['expenses', 'Expenses', 'x'], ['cashbook', 'Cash & bank', 'x'], ['reconcile', 'Payments check', 'x'], ['suppliers', 'Suppliers', 'x'], ['stock', 'Stock', 'x'], ['books', 'Books & GST', 'x'],
-      '#Admin', ['prices', 'Prices', 'x'], ['staff', 'Staff', 'x'], ['settings', 'Settings', 'x'], ['setup', 'Connect apps', 'x'], ['system', 'System health', 'x'], ['activity', 'Activity log', 'x'], ['issues', 'Customer issues', 'x'], ['more', 'More', 'm']]
+      '#Admin', ['golive', 'Go live', 'x'], ['prices', 'Prices', 'x'], ['staff', 'Staff', 'x'], ['settings', 'Settings', 'x'], ['setup', 'Connect apps', 'x'], ['system', 'System health', 'x'], ['activity', 'Activity log', 'x'], ['issues', 'Customer issues', 'x'], ['more', 'More', 'm']]
     : ['#Operations', ['new', 'New bill', 'both'], ['orders', 'Orders', 'both'], ['tasks', 'Tasks', 'both'], ['facility', 'Facility', 'both'], ['dues', 'Dues', 'x'],
       '#Shop', ['expenses', 'Expenses', 'x'], ['stock', 'Stock', 'x'], ['issues', 'Customer issues', 'x'], ['more', 'More', 'm']];
   const phoneKeys = menu.filter((m) => Array.isArray(m) && m[2] !== 'x').map((m) => m[0]);
@@ -204,7 +206,7 @@ $('#logout').onclick = () => act(async () => {
   location.hash = '#/login';
 });
 
-const OWNER_ONLY = ['system', 'dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'cashbook', 'suppliers', 'books', 'reconcile', 'activity'];
+const OWNER_ONLY = ['system', 'dashboard', 'reports', 'analytics', 'customers', 'customer', 'prices', 'staff', 'settings', 'setup', 'golive', 'cashbook', 'suppliers', 'books', 'reconcile', 'activity'];
 async function route() {
   pageSeq++;
   const [, page, arg] = location.hash.split('/');
@@ -213,7 +215,7 @@ async function route() {
   if (!isOwner() && OWNER_ONLY.includes(page)) return (location.hash = '#/new');
   shell();
   window.scrollTo(0, 0);
-  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system, racks, reconcile, activity, issues };
+  const pages = { login, new: () => newBill(arg), orders, order: () => order(arg), tasks, facility, dues, dashboard, reports, analytics, customers, customer: () => customer(arg), prices, staff, settings, setup, more, expenses, cashbook, suppliers, stock, books: () => books(arg), queued: () => queued(arg), system, racks, reconcile, activity, issues, golive };
   try { await (pages[page] || newBill)(); } catch (e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
@@ -270,6 +272,108 @@ function twoStepLogin(ticket) {
 }
 
 // ---------- new bill ----------
+// ---------- garment photos ----------
+// Taken with the phone's camera, shrunk to about 100 KB, and first kept on this phone (IndexedDB) under the
+// bill's own id. They upload once the bill has reached the server, so no photo is lost when the internet drops.
+const PHOTO_MAX = 8;
+const photoDb = () => new Promise((ok, no) => {
+  const r = indexedDB.open('washbae', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('photos', { keyPath: 'key' });
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => no(r.error);
+});
+async function photoStore(mode, fn) {
+  const db = await photoDb();
+  try {
+    return await new Promise((ok, no) => {
+      const tx = db.transaction('photos', mode);
+      const req = fn(tx.objectStore('photos'));
+      tx.oncomplete = () => ok(req?.result);
+      tx.onerror = tx.onabort = () => no(tx.error);
+    });
+  } finally { db.close(); }
+}
+const pendingPhotos = () => photoStore('readonly', (st) => st.getAll()).catch(() => []);
+const keepPhoto = (p) => photoStore('readwrite', (st) => st.put(p));
+const dropPhoto = (key) => photoStore('readwrite', (st) => st.delete(key)).catch(() => {});
+
+/** Shrinks a camera picture to a JPEG of at most 1100 px. Drawing it again also removes the GPS position. */
+async function shrinkPhoto(file) {
+  let img;
+  try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch {
+    const url = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(file); });
+    img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('That file is not a photo')); i.src = url; });
+  }
+  let max = 1100;
+  for (let q = 0.7; ; q -= 0.12) {
+    const k = Math.min(1, max / Math.max(img.width, img.height));
+    const c = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(img.width * k)), height: Math.max(1, Math.round(img.height * k)) });
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const out = c.toDataURL('image/jpeg', q);
+    if (out.length < 330 * 1024 || q < 0.35) return out;
+    max -= 150;
+  }
+}
+/** Opens the camera (or a file picker on a computer) and gives back shrunk pictures. */
+function takePhotos(room) {
+  return new Promise((ok) => {
+    const i = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', id: 'camera' });
+    i.setAttribute('capture', 'environment');
+    i.style.display = 'none';
+    document.body.append(i);
+    i.addEventListener('cancel', () => { i.remove(); ok([]); });
+    i.onchange = async () => {
+      const files = [...i.files].slice(0, room);
+      i.remove();
+      const out = [];
+      for (const f of files) { try { out.push({ key: newId(), image: await shrinkPhoto(f), note: '' }); } catch { toast('That file is not a photo', true); } }
+      ok(out);
+    };
+    i.click();
+  });
+}
+let sendingPhotos = false;
+/** Uploads every photo whose bill is on the server. Safe to call at any time; a photo sent twice is stored once. */
+async function sendPhotos() {
+  if (sendingPhotos || !state.user) return 0;
+  sendingPhotos = true;
+  let sent = 0;
+  try {
+    for (const p of await pendingPhotos()) {
+      if (!p.orderId) continue; // its bill is still waiting on this phone
+      try {
+        await api(`/api/orders/${p.orderId}/photos`, { method: 'POST', body: { key: p.key, image: p.image, note: p.note } });
+        await dropPhoto(p.key);
+        sent += 1;
+      } catch (e) {
+        if (e.offline || !state.user || e.status >= 500) break; // try again later
+        await dropPhoto(p.key); // refused for good (for example, too many photos)
+        toast(`A photo was not saved: ${e.message}`, true);
+      }
+    }
+  } finally { sendingPhotos = false; }
+  return sent;
+}
+/** The bill has a number now: point its waiting photos at it and send them. */
+async function linkPhotos(clientId, orderId) {
+  for (const p of await pendingPhotos()) if (p.clientId === clientId && !p.orderId) await keepPhoto({ ...p, orderId });
+  return sendPhotos();
+}
+setInterval(() => { if (navigator.onLine !== false) sendPhotos(); }, 45000);
+window.addEventListener('online', () => sendPhotos());
+
+function drawDraftPhotos() {
+  const d = state.draft;
+  const box = $('#photos');
+  if (!box) return;
+  box.innerHTML = d.photos.map((p, i) => `<div class="ph"><img src="${p.image}" alt="Photo ${i + 1}"><button type="button" class="x" data-px="${i}" aria-label="Remove photo ${i + 1}">×</button>
+      <input type="text" maxlength="120" data-pn="${i}" placeholder="What it shows" value="${esc(p.note)}" aria-label="Note for photo ${i + 1}"></div>`).join('')
+    + (d.photos.length < PHOTO_MAX ? `<button type="button" class="phadd" id="phadd">${ICON.camera}<span>${d.photos.length ? 'Add another' : 'Take a photo'}</span></button>` : '');
+  $$('[data-pn]', box).forEach((el) => (el.oninput = () => (d.photos[Number(el.dataset.pn)].note = el.value)));
+  $$('[data-px]', box).forEach((el) => (el.onclick = () => { d.photos.splice(Number(el.dataset.px), 1); drawDraftPhotos(); }));
+  if ($('#phadd')) $('#phadd').onclick = async () => { d.photos.push(...await takePhotos(PHOTO_MAX - d.photos.length)); drawDraftPhotos(); };
+}
+
 async function newBill(arg) {
   if (!state.prices) state.prices = await loadPrices();
   const groups = [...new Set(state.prices.map((p) => p.group))];
@@ -286,6 +390,7 @@ async function newBill(arg) {
       <div class="field"><label for="cphone">Mobile number</label><input id="cphone" type="tel" inputmode="numeric" maxlength="14" placeholder="10-digit mobile number" value="${esc(d.phone)}"></div>
       <div class="field" style="margin:0"><label for="cname">Customer name</label><input id="cname" type="text" autocomplete="off" maxlength="60" value="${esc(d.name)}"></div>
       ${state.shop.gstRate > 0 ? `<div class="field" style="margin:12px 0 0"><label for="cgstin">Customer GSTIN <span class="muted">(business customers only)</span></label><input id="cgstin" type="text" maxlength="15" autocapitalize="characters" placeholder="33ABCDE1234F1Z5" value="${esc(d.gstin || '')}"></div>` : ''}
+      <div style="margin-top:12px"><label>Messages and bill link in</label>${seg('blang', [['en', 'English'], ['ta', 'தமிழ்']], d.lang || 'en')}</div>
       <p class="mono muted" id="known" style="font-size:12px;margin:8px 0 0"></p>
     </div>
     <div class="card"><div class="ctitle">Items</div>
@@ -293,6 +398,8 @@ async function newBill(arg) {
     <div class="items" id="items" style="margin-top:12px"></div></div>
     <div class="card"><div class="ctitle">Garment check</div>
       <div class="field"><label for="gnotes">Notes (stains, damage, missing buttons, colour bleed)</label><input id="gnotes" type="text" maxlength="300" placeholder="e.g. Blue shirt: ink stain on pocket" value="${esc(d.notes)}"></div>
+      <label>Photos of stains or damage <span class="muted">(the customer sees them on the bill)</span></label>
+      <div class="phs" id="photos" style="margin-bottom:12px"></div>
       <label class="mini"><input id="gver" type="checkbox" ${d.verified ? 'checked' : ''}> Pieces counted and checked with the customer</label>
     </div>
     </div><aside class="pos-side">
@@ -321,6 +428,8 @@ async function newBill(arg) {
   $('#gver').onchange = (e) => (d.verified = e.target.checked);
   if (canDisc) $('#disc').oninput = (e) => { d.discount = e.target.value; drawItems(groups); };
   bindSeg('mode', (m) => (d.mode = m));
+  bindSeg('blang', (l) => { d.lang = l; d.langPicked = true; });
+  drawDraftPhotos();
   $('#groups').onclick = (e) => {
     const g = e.target.closest('button')?.dataset.g;
     if (g) { state.group = g; drawItems(groups); }
@@ -344,6 +453,10 @@ async function lookup(phone) {
   const c = await api(`/api/customers/lookup?phone=${digits}`).catch(() => null);
   if (!c || !$('#known')) return;
   $('#known').textContent = `Returning customer: ${c.name}`;
+  if (c.lang && !state.draft.langPicked) {
+    state.draft.lang = c.lang;
+    $$('#blang button').forEach((b) => b.classList.toggle('on', b.dataset.v === c.lang));
+  }
   if (!state.draft.name) {
     state.draft.name = c.name;
     $('#cname').value = c.name;
@@ -395,8 +508,12 @@ async function saveBill() {
     customerName: d.name, customerPhone: d.phone, customerGstin: d.gstin || '', address: d.address, discount: d.discount, notes: d.notes, verified: d.verified,
     items: [...state.cart].map(([code, qty]) => ({ code, qty })),
     payment: d.adv.trim() ? { amount: d.adv.trim(), mode: d.mode } : undefined,
-    jobId: state.fromJob?._id,
+    jobId: state.fromJob?._id, lang: d.langPicked ? d.lang : undefined,
   };
+  // Photos go into this phone's own storage first, so they survive a dropped connection or a closed app.
+  const photos = d.photos.map((p) => ({ ...p, clientId: d.clientId }));
+  let stored = true;
+  try { for (const p of photos) await keepPhoto(p); } catch { stored = false; }
   const clear = () => { state.cart.clear(); state.draft = blankDraft(); state.fromJob = null; lookupFor = ''; };
   let o;
   try {
@@ -407,12 +524,17 @@ async function saveBill() {
     const preview = billPreview(body);
     queueAdd({ clientId: body.clientId, offlineAt: body.offlineAt, body, preview, by: state.user.name });
     clear();
-    toast('No internet: bill saved on this phone. It will sync by itself.');
+    toast(stored ? 'No internet: bill saved on this phone. It will sync by itself.' : 'Bill saved on this phone, but the photos could not be kept.', !stored);
     if (printPrefs().auto) printReceipt(receiptFromQueued(queue().find((x) => x.clientId === body.clientId)));
     location.hash = `#/queued/${body.clientId}`;
     return;
   }
   clear();
+  if (photos.length) {
+    const up = stored ? linkPhotos(body.clientId, o._id) : (async () => { for (const p of photos) await api(`/api/orders/${o._id}/photos`, { method: 'POST', body: { key: p.key, image: p.image, note: p.note } }); })();
+    // Show them on the bill as soon as they are up.
+    Promise.resolve(up).then(() => { if (location.hash === `#/order/${o._id}`) drawOrderPhotos(o._id); }).catch((e) => toast(`Photos: ${e.message}`, true));
+  }
   state.banner = { id: o._id, type: 'saved' };
   if (printPrefs().auto) state.printNext = o._id;
   location.hash = `#/order/${o._id}`;
@@ -492,12 +614,46 @@ const historyText = (h) => {
       : `Marked ${(STATUS[h.status] || h.status).toLowerCase()}`;
   return `${what}${h.note ? ` (${h.note})` : ''}${h.by?.name ? ` · ${h.by.name}` : ''}`;
 };
+// Photos on a saved bill. Anyone at the counter can add; only the owner can delete.
+function photoStrip(list = [], canAdd = false) {
+  if (!list.length && !canAdd) return '';
+  return `<div class="phs" style="margin-top:12px">${list.map((p, i) => `<a class="ph" href="/api/photos/${p._id}" target="_blank" rel="noopener" title="${fmtTime(p.at)}${p.by?.name ? ` by ${esc(p.by.name)}` : ''}">
+      <img src="/api/photos/${p._id}" loading="lazy" alt="${esc(p.note) || `Photo ${i + 1}`}">${isOwner() && canAdd ? `<button type="button" class="x" data-pdel="${p._id}" aria-label="Delete photo ${i + 1}">×</button>` : ''}<small>${esc(p.note || fmtTime(p.at))}</small></a>`).join('')}
+    ${canAdd && list.length < PHOTO_MAX ? `<button type="button" class="phadd" data-padd>${ICON.camera}<span>${list.length ? 'Add another' : 'Add a photo'}</span></button>` : ''}</div>`;
+}
+function wireOrderPhotos(id, count) {
+  const box = $('#ophotos');
+  if (!box) return;
+  const add = $('[data-padd]', box);
+  if (add) add.onclick = async () => {
+    const [p] = await takePhotos(1);
+    if (!p) return;
+    const note = prompt('What does the photo show? (optional, the customer sees this)') || '';
+    try { await keepPhoto({ ...p, note, orderId: id }); } catch { /* no storage: send it straight away */ await act(() => api(`/api/orders/${id}/photos`, { method: 'POST', body: { key: p.key, image: p.image, note } })); }
+    const sent = await sendPhotos();
+    toast(sent || navigator.onLine !== false ? 'Photo saved' : 'No internet: the photo is kept on this phone and will upload by itself');
+    if (location.hash === `#/order/${id}`) drawOrderPhotos(id);
+  };
+  $$('[data-pdel]', box).forEach((b) => (b.onclick = (e) => {
+    e.preventDefault();
+    if (!confirm('Delete this photo? It cannot be brought back. The activity log keeps a note that you deleted it.')) return;
+    act(async () => { await api(`/api/photos/${b.dataset.pdel}`, { method: 'DELETE' }); await drawOrderPhotos(id); });
+  }));
+}
+async function drawOrderPhotos(id) {
+  const o = await api(`/api/orders/${id}`);
+  if (!$('#ophotos')) return;
+  $('#ophotos').innerHTML = photoStrip(o.photos, o.status !== 'cancelled');
+  wireOrderPhotos(id);
+}
+
 async function order(oid) {
   const [o] = await Promise.all([api(`/api/orders/${encodeURIComponent(oid)}`), isOwner() && !state.team ? api('/api/team').then((t) => (state.team = t)) : null]);
   const b = state.banner?.id === o._id ? state.banner.type : null;
   state.banner = null;
   setTimeout(() => {
     if ($('#prt')) $('#prt').onclick = () => printReceipt(receiptFromOrder(o));
+    wireOrderPhotos(o._id);
     if (state.printNext === o._id) { state.printNext = null; printReceipt(receiptFromOrder(o)); }
   }, 0);
   const late = o.status === 'received' && new Date(o.dueDate).getTime() < todayStart();
@@ -524,7 +680,8 @@ async function order(oid) {
       <div class="kv big"><span>Total</span><b>${rupees(o.totalPaise)}</b></div>
       <div class="kv"><span>Paid</span><span>${rupees(o.paidPaise)}</span></div>
       <div class="kv ${o.balancePaise > 0 ? 'bal' : ''}"><span>Balance</span><span>${rupees(o.balancePaise)}</span></div>
-      ${o.notes || o.verified ? `<p class="mono" style="font-size:12px;background:#fff8d6;border-radius:10px;padding:8px 10px;margin:10px 0 0">${o.verified ? '✓ Pieces checked with customer' : ''}${o.notes && o.verified ? '<br>' : ''}${o.notes ? `Notes: ${esc(o.notes)}` : ''}</p>` : ''}
+      ${o.notes || o.verified ? `<p class="mono" style="font-size:12px;background:#fff8d6;color:#4a3b10;border-radius:10px;padding:8px 10px;margin:10px 0 0">${o.verified ? '✓ Pieces checked with customer' : ''}${o.notes && o.verified ? '<br>' : ''}${o.notes ? `Notes: ${esc(o.notes)}` : ''}</p>` : ''}
+      <div id="ophotos">${photoStrip(o.photos, o.status !== 'cancelled')}</div>
       ${o.feedback?.rating ? `<p class="mono" style="font-size:13px;margin:10px 0 0"><b style="color:var(--pink)">${'★'.repeat(o.feedback.rating)}${'☆'.repeat(5 - o.feedback.rating)}</b>${o.feedback.comment ? ` · “${esc(o.feedback.comment)}”` : ''}</p>` : ''}
       ${o.status === 'cancelled' ? `<p class="mono" style="color:var(--warn);font-size:13px">Cancelled: ${esc(o.cancelReason || '')}</p>` : ''}
       <div class="actions">
@@ -1102,11 +1259,14 @@ async function customer(phone) {
       <div class="tile"><div class="k">Rating</div><div class="v">${c.rating ? `${c.rating.toFixed(1)}★` : '—'}</div></div>
     </div>
     ${c.addresses.length ? `<h2>Addresses</h2><div class="card">${c.addresses.map((a) => `<div class="kv"><span>${esc(a)}</span><a class="link" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a)}" target="_blank" rel="noopener">Map</a></div>`).join('')}</div>` : ''}
+    <h2>Language</h2>
+    <div class="card"><label>Bill link and WhatsApp messages in</label>${seg('clang', [['en', 'English'], ['ta', 'தமிழ்']], c.lang)}</div>
     <p class="mono muted" style="font-size:12px">${c.promos ? 'Happy to get offers on WhatsApp' : 'Turned off offers'}</p>
     <div class="row" style="margin:6px 0 4px"><a class="btn wa" href="https://wa.me/91${esc(c.phone)}" target="_blank" rel="noopener">WhatsApp</a><a class="btn" href="#/new" id="billThem">New bill</a></div>
     <h2>Orders</h2>
     <div class="list">${c.orders.map((o) => `<a class="o" href="#/order/${o._id}"><div class="l1"><span><span class="no">${esc(o.orderNo)}</span> · ${fmtDate(o.createdAt)}</span><span class="pill ${o.status}">${STATUS[o.status]}</span></div>
       <div class="l2"><span>${pieces(o)} pcs · ${rupees(o.totalPaise)}${o.feedback?.rating ? ` · <b style="color:var(--pink)">${'★'.repeat(o.feedback.rating)}</b>` : ''}</span>${o.balancePaise > 0 && o.status !== 'cancelled' ? `<span class="bal">${rupees(o.balancePaise)} due</span>` : ''}</div></a>`).join('') || '<p class="empty">No orders yet.</p>'}</div>`;
+  bindSeg('clang', (lang) => act(async () => { await api(`/api/customers/${c.phone}`, { method: 'PATCH', body: { lang } }); toast(lang === 'ta' ? 'Messages will go in Tamil' : 'Messages will go in English'); }));
   $('#billThem').onclick = () => { state.draft = { ...blankDraft(), name: c.name || '', phone: c.phone, address: c.addresses[0] || '' }; };
 }
 
@@ -1199,7 +1359,7 @@ async function setup() {
   }));
   const STATUS = { APPROVED: ['Approved', 'var(--ok)'], PENDING: ['Waiting for Meta', 'var(--muted)'], REJECTED: ['Rejected', 'var(--warn)'], MISSING: ['Not created', 'var(--muted)'] };
   const drawTpl = (list) => {
-    $('#tpl').innerHTML = list.map((t) => { const [label, color] = STATUS[t.status] || [t.status, 'var(--muted)']; return `<div class="kv"><span>${esc(t.name)}${t.reason && t.reason !== 'NONE' ? `<br><small>${esc(t.reason)}</small>` : ''}</span><b style="color:${color}">${label}</b></div>`; }).join('');
+    $('#tpl').innerHTML = list.map((t) => { const [label, color] = STATUS[t.status] || [t.status, 'var(--muted)']; return `<div class="kv"><span>${esc(t.name)} <small class="muted">${t.lang === 'ta' ? 'Tamil' : 'English'}</small>${t.reason && t.reason !== 'NONE' ? `<br><small>${esc(t.reason)}</small>` : ''}</span><b style="color:${color}">${label}</b></div>`; }).join('');
   };
   if ($('#tpl')) {
     api('/api/setup/whatsapp/templates').then(drawTpl).catch((e) => { $('#tpl').textContent = e.message; });
@@ -1393,7 +1553,7 @@ function installCard() {
 
 function more() {
   const items = isOwner()
-    ? [['setup', 'Connect WhatsApp & payments', 'Automatic messages, login codes, online payments'], ['facility', 'Facility board', 'Orders by station: washing, ironing, packing'], ['racks', 'Rack board', 'Which order is on which rack, next free rack'], ['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'],
+    ? [['golive', 'Go live', 'What is ready, what is left, and the 2-week trial'], ['setup', 'Connect WhatsApp & payments', 'Automatic messages, login codes, online payments'], ['facility', 'Facility board', 'Orders by station: washing, ironing, packing'], ['racks', 'Rack board', 'Which order is on which rack, next free rack'], ['dues', 'Pending dues', 'Who owes money, with WhatsApp reminders'],
       ['analytics', 'Week & month analytics', 'Trends, services, staff performance, machines, ratings'],
       ['customers', 'Customers', 'Customer list, history, WhatsApp offers'],
       ['reports', 'Reports & exports', 'Daily collections, staff cash, Tally CSV'], ['prices', 'Price list', 'Prices and ready-by days'],
@@ -1627,6 +1787,66 @@ async function activity() {
   });
 }
 
+// ---------- going live (owner) ----------
+async function golive() {
+  const g = await api('/api/golive');
+  const live = g.wentLiveAt ? Math.floor((Date.now() - new Date(g.wentLiveAt)) / 86400000) + 1 : 0;
+  // [key, title, why or how, link, link text, must]. "must" steps are needed before real customers.
+  const steps = [
+    ['Before the first real bill', [
+      ['shop', 'Shop address and phone', 'Printed on every bill.', '#/settings', 'Settings'],
+      ['prices', 'Your real prices', g.done.prices ? `${g.info.priceCount} items in the price list.` : `${g.info.stillSample} of ${g.info.priceCount} prices are still the samples.`, '#/prices', 'Price list'],
+      ['gst', 'GSTIN and GST rate', g.info.gstRate ? 'Add the GSTIN to finish.' : 'Until this is set, bills are plain bills, not tax invoices. Ask your CA for the rate.', '#/settings', 'Settings'],
+      ['staff', 'A PIN for each staff member', 'So the activity log shows who did what.', '#/staff', 'Staff'],
+      ['twoStep', '2-step login for you', 'Stops anyone who learns your PIN.', '#/settings', 'Settings'],
+      ['backupKey', 'Backup key', 'Create it, then save it in GitHub as BACKUP_KEY.', '#/system', 'System health'],
+      ['backup', 'A nightly backup has run', g.done.backupKey ? 'Runs at 3 am. To run it now: GitHub, Actions, Nightly backup, Run workflow.' : 'Starts once the key is in GitHub.', '#/system', 'System health'],
+    ]],
+    ['So customers hear from you and can pay', [
+      ['whatsapp', 'WhatsApp connected', 'Bills, "ready" messages and login codes go by themselves, in Tamil or English.', '#/setup', 'Connect'],
+      ['alerts', 'Alert numbers', 'Who gets a message when a pickup is booked.', '#/settings', 'Settings'],
+      ['upi', 'UPI ID', 'Puts a "Pay by UPI" button on every bill.', '#/settings', 'Settings'],
+      ['razorpay', 'Razorpay in live mode', g.info.paymentsMode === 'test' ? 'Connected with test keys. Swap in the live keys when Razorpay approves the account.' : 'Cards and UPI, with the bill marked paid by itself.', '#/setup', 'Connect'],
+      ['books', 'Opening cash and bank balance', 'Needed before the cash book and Tally export are right.', '#/books/setup', 'Books setup'],
+    ]],
+  ];
+  const all = steps.flatMap(([, l]) => l);
+  const n = all.filter(([k]) => g.done[k]).length;
+  view.innerHTML = `
+    <div class="phead"><div><h1>Go live</h1><p class="kicker">${n} of ${all.length} steps done${live ? `, day ${live} since you started for real` : ''}</p></div></div>
+    <div class="gbar" role="img" aria-label="${n} of ${all.length} done"><i style="width:${Math.round((n / all.length) * 100)}%"></i></div>
+    <div class="card" style="margin-top:14px"><b>Paid hosting</b><p class="muted" style="margin:4px 0 10px;font-size:13.5px">On the free plan the app sleeps after 15 quiet minutes, and the next person waits up to a minute. The app cannot check this for you. In Render, open washbae, then Settings, Instance Type, and choose Starter.</p>
+      <a class="btn" href="https://dashboard.render.com" target="_blank" rel="noopener">Open Render</a></div>
+    ${steps.map(([title, list]) => `<h2>${title}</h2><div class="card rowsc">${list.map(([k, t, why, href, label]) => `<div class="gl ${g.done[k] ? 'ok' : ''}"><i aria-hidden="true">${g.done[k] ? '✓' : ''}</i>
+      <span><b>${t}</b><small>${g.done[k] ? 'Done' : why}</small></span>${g.done[k] ? '' : `<a class="btn sm" href="${href}">${label}</a>`}</div>`).join('')}</div>`).join('')}
+    ${g.wentLiveAt ? `
+    <h2>First two weeks</h2>
+    <div class="card"><p style="margin:0 0 8px;font-size:14px">Keep writing bills the old way as well, and compare every evening. Stop the old way when 14 days match.</p>
+      ${g.days.length ? `<table class="tbl"><tr><th>Day</th><th class="r">Bills here</th><th class="r">Billed here</th></tr>${g.days.map((d) => `<tr><td>${fmtDate(d._id)}</td><td class="r">${d.bills}</td><td class="r">${rupees(d.paise)}</td></tr>`).join('')}</table>` : none('No bills yet.')}
+      <p class="muted" style="font-size:12.5px;margin:10px 0 0">If a day does not match, open <a href="#/activity">Activity log</a> for that day to see what was changed, cancelled or refunded.</p></div>`
+    : `
+    <h2>Start for real</h2>
+    <div class="card"><p style="margin:0 0 10px;font-size:14px">This deletes everything entered while trying the app: <b>${g.bills} bill${g.bills === 1 ? '' : 's'}</b>, ${g.bookings} booking${g.bookings === 1 ? '' : 's'}, their payments, customers, photos, expenses and cash entries. Your first real bill will be WB-0001.</p>
+      <p style="margin:0 0 12px;font-size:14px">Prices, staff, settings, suppliers, stock and the activity log stay. It works once and cannot be undone. Import your customer list after this, not before.</p>
+      <details id="freshBox"><summary class="btn">Clear the test data</summary>
+        <ol style="margin:14px 0;padding-left:20px;line-height:1.8;font-size:14px"><li><a href="/api/export/backup.json" id="freshBk">Download a copy of everything</a> first.</li><li>Type START FRESH and your PIN.</li></ol>
+        <div class="row"><div><label for="fconf">Type START FRESH</label><input id="fconf" type="text" autocomplete="off"></div><div><label for="fpin">Your PIN</label><input id="fpin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></div></div>
+        <p class="err" id="ferr" role="alert"></p><button class="btn block" id="fgo" type="button" style="color:var(--warn);border-color:var(--warn)" disabled>Delete the test data and start</button></details></div>`}`;
+  if ($('#fgo')) {
+    let copied = false;
+    const ready = () => ($('#fgo').disabled = !(copied && $('#fconf').value.trim().toUpperCase() === 'START FRESH' && $('#fpin').value.length >= 4));
+    $('#freshBk').onclick = () => { copied = true; ready(); };
+    $('#fconf').oninput = ready;
+    $('#fpin').oninput = ready;
+    $('#fgo').onclick = () => act(async () => {
+      try { await api('/api/golive/start', { method: 'POST', body: { confirm: $('#fconf').value, pin: $('#fpin').value } }); } catch (x) { $('#ferr').textContent = x.message; throw x; }
+      setQueue([]);
+      toast('Test data cleared. The next bill is WB-0001.');
+      await golive();
+    });
+  }
+}
+
 // ---------- customer issues (staff) ----------
 async function issues() {
   const v = state.issueView || 'open';
@@ -1640,6 +1860,8 @@ async function issues() {
         <div class="l1"><b>${esc(i.issueNo)} · ${esc(i.topic)}</b><span class="mono muted">${fmtTime(i.createdAt)}</span></div>
         <div class="mono muted" style="font-size:12px">${esc(i.customerName || '')} · ${esc(i.customerPhone)}${i.orderNo ? ` · ${esc(i.orderNo)}` : ''}</div>
         <p style="margin:8px 0;font-size:14px">${esc(i.message)}</p>
+        ${i.photos?.length ? `<p class="mono muted" style="font-size:12px;margin:0">Photos from when the clothes came in:</p>${photoStrip(i.photos)}` : i.orderNo ? '<p class="mono muted" style="font-size:12px;margin:0 0 8px">No photos were taken for this bill.</p>' : ''}
+        ${i.order ? `<a class="link" href="#/order/${esc(i.order)}" style="margin-right:14px">Open the bill</a>` : ''}
         ${i.status === 'open' ? `<div class="row"><input type="text" data-note="${i._id}" maxlength="200" placeholder="What was done (sent to the activity log)"><button class="btn black" data-res="${i._id}" type="button" style="flex:none">Mark resolved</button></div>
           <a class="link" href="https://wa.me/91${esc(i.customerPhone)}" target="_blank" rel="noopener">Reply on WhatsApp</a>`
     : `<div class="mono muted" style="font-size:12px">Resolved by ${esc(i.resolvedBy?.name || '')} · ${esc(i.resolution || '')}</div>`}
@@ -1947,7 +2169,8 @@ async function syncQueue({ quiet = false } = {}) {
   try {
     for (const item of q) {
       try {
-        await api('/api/orders', { method: 'POST', body: item.body });
+        const made = await api('/api/orders', { method: 'POST', body: item.body });
+        if (made?._id) await linkPhotos(item.clientId, made._id).catch(() => {});
         setQueue(queue().filter((x) => x.clientId !== item.clientId));
         synced += 1;
       } catch (e) {
@@ -1990,6 +2213,7 @@ async function queued(arg) {
   $$('[data-drop]').forEach((b) => { b.onclick = () => {
     if (!confirm('Remove this bill from the phone? It was never saved on the server. Write it again from New bill if needed.')) return;
     setQueue(queue().filter((i) => i.clientId !== b.dataset.drop));
+    pendingPhotos().then((all) => all.filter((p) => p.clientId === b.dataset.drop).forEach((p) => dropPhoto(p.key)));
     queued();
   }; });
 }

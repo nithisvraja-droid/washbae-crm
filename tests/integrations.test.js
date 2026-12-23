@@ -123,7 +123,7 @@ test('webhook is accepted only with a correct signature', () => {
   assert.equal(verifyWebhook(body, sig, ''), false);
 });
 
-import { setStoredKeys, keySource, templateDefinition, createTemplates } from '../server/integrations.js';
+import { setStoredKeys, keySource, templateDefinition, createTemplates, templateList } from '../server/integrations.js';
 
 test('keys saved in the app switch features on; Render keys win', () => {
   clear();
@@ -153,12 +153,49 @@ test('creating templates skips ones that already exist', async () => {
   setStoredKeys({ WA_TOKEN: 'x'.repeat(50), WA_PHONE_ID: '111', WA_BUSINESS_ID: '222' });
   const posted = [];
   const f = async (url, opts) => {
-    if (opts.method === 'POST') { posted.push(JSON.parse(opts.body).name); return { ok: true, status: 200, json: async () => ({ status: 'PENDING' }) }; }
-    return { ok: true, status: 200, json: async () => ({ data: [{ name: 'wb_order_ready', status: 'APPROVED' }] }) };
+    if (opts.method === 'POST') { const b = JSON.parse(opts.body); posted.push(`${b.name}|${b.language}`); return { ok: true, status: 200, json: async () => ({ status: 'PENDING' }) }; }
+    return { ok: true, status: 200, json: async () => ({ data: [{ name: 'wb_order_ready', language: 'en', status: 'APPROVED' }] }) };
   };
   const out = await createTemplates(f);
-  assert.equal(out.length, Object.keys(TEMPLATES).length);
-  assert.ok(!posted.includes('wb_order_ready'));
-  assert.equal(posted.length, Object.keys(TEMPLATES).length - 1);
+  assert.equal(out.length, templateList().length);
+  assert.ok(!posted.includes('wb_order_ready|en'));
+  assert.ok(posted.includes('wb_order_ready|ta'), 'the Tamil version is still created');
+  assert.equal(posted.length, templateList().length - 1);
+  setStoredKeys({});
+});
+
+test('templates follow Meta rules in both languages: same variables, none at the start or end', () => {
+  for (const { kind, lang } of templateList()) {
+    if (kind === 'otp') continue;
+    const t = TEMPLATES[kind];
+    const body = lang === 'ta' ? t.ta : t.body;
+    const vars = body.match(/\{\{\d+\}\}/g) || [];
+    assert.deepEqual(vars, (t.body.match(/\{\{\d+\}\}/g) || []), `${kind} ${lang}: variables differ or are out of order`);
+    assert.deepEqual(vars, vars.map((_, i) => `{{${i + 1}}}`), `${kind} ${lang}: variables must run 1, 2, 3`);
+    assert.ok(!/^\{\{/.test(body) && !/\}\}$/.test(body), `${kind} ${lang}: starts or ends with a variable`);
+    const def = templateDefinition(kind, lang);
+    assert.equal(def.language, lang);
+    assert.equal(def.components[0].text, body);
+  }
+});
+
+test('a customer who reads Tamil gets Tamil, or English while Meta has not approved the Tamil text', async () => {
+  clear();
+  setStoredKeys({ WA_TOKEN: 'x'.repeat(50), WA_PHONE_ID: '111' });
+  const sent = [];
+  const approved = async (url, o) => { sent.push(JSON.parse(o.body).template.language.code); return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'm1' }] }) }; };
+  assert.equal((await sendWhatsApp('9842927474', 'order_ready', ['A', 'B', 'C', 'D'], approved, 'ta')).ok, true);
+  assert.deepEqual(sent, ['ta']);
+  sent.length = 0;
+  const pending = async (url, o) => {
+    const code = JSON.parse(o.body).template.language.code;
+    sent.push(code);
+    return code === 'ta' ? { ok: false, status: 404, json: async () => ({ error: { code: 132001, message: 'Template name does not exist in the translation' } }) }
+      : { ok: true, status: 200, json: async () => ({ messages: [{ id: 'm2' }] }) };
+  };
+  const r = await sendWhatsApp('9842927474', 'order_ready', ['A', 'B', 'C', 'D'], pending, 'ta');
+  assert.deepEqual(sent, ['ta', 'en']);
+  assert.equal(r.ok, true);
+  assert.equal(r.fellBack, true);
   setStoredKeys({});
 });

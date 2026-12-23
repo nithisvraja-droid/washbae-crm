@@ -1,7 +1,7 @@
 /* Customer bill / tracking page: matches the Washbae CRM design system */
 :root {
   --ink: #1b1712; --paper: #f7f4ef; --pink: #9a5f08; --pink-ink: #85520a; --pink-soft: #fbf3e4; --pink-line: #ecd6ac; --gold: #d6a840;
-  --line: #e5e7eb; --muted: #64748b; --ok: #15803d; --sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; --mono: var(--sans);
+  --line: #e5e7eb; --muted: #64748b; --ok: #15803d; --sans: 'Inter', 'Noto Sans Tamil', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; --mono: var(--sans);
   --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 * { box-sizing: border-box; }
@@ -87,3 +87,14 @@ td small { color: var(--muted); font-size: 12px; }
 .issue select, .issue textarea { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .issue textarea { min-height: 90px; resize: vertical; }
 .issue .okmsg, .issue .cancel { margin: 10px 0 0; }
+
+/* Tamil: taller letters and longer words than English */
+:lang(ta) { line-height: 1.6; letter-spacing: 0; }
+.lang { font: 600 13px/1 var(--sans); padding: 9px 13px; border-radius: 99px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; text-decoration: none; white-space: nowrap; }
+.brand .lang { margin-left: auto; font-weight: 600; }
+.photos { margin: 14px 0 4px; padding: 12px 14px; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+.photos b { font-size: 14px; }
+.photos p { margin: 2px 0 10px; font-size: 13px; color: var(--muted); }
+.photos div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.photos a { color: var(--ink); text-decoration: none; font-size: 12px; line-height: 1.35; }
+.photos img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; display: block; margin-bottom: 4px; background: #eee; }

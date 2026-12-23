@@ -27,6 +27,16 @@ jobs:
             exit 1
           fi
 
+      - name: Wake the server
+        run: |
+          # A sleeping free server answers with a "waking up" web page, which must not be saved as a backup.
+          for i in $(seq 1 20); do
+            curl -sS --max-time 60 -H 'Accept: application/json' "$APP_URL/healthz" | head -c 200 | grep -q '"ok":true' && exit 0
+            sleep 15
+          done
+          echo "::error::The server did not wake up, so no backup was made tonight."
+          exit 1
+
       - name: Download the backup
         run: |
           curl -sS --fail --max-time 300 --retry 4 --retry-delay 30 --retry-all-errors \

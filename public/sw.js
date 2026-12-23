@@ -1,7 +1,7 @@
 // Makes Washbae installable and lets the counter keep billing when the internet drops.
 // Network first: staff always get the newest version when online; the stored copy is used only offline.
 // Live data (API, bill pages, tags) is never stored here; the app keeps offline bills itself.
-const CACHE = 'washbae-shell-v12';
+const CACHE = 'washbae-shell-v13';
 const SHELL = ['/', '/fonts.css', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest'];
 
 // Store the page and the exact versions of the scripts, styles and fonts it uses.
@@ -12,7 +12,7 @@ async function precache() {
   const assets = [...html.matchAll(/(?:src|href)="(\/[^"#]+)"/g)].map((m) => m[1]).filter((u) => /\.(js|css)(\?|$)/.test(u));
   await c.addAll(assets);
   const css = await (await fetch('/fonts.css')).text();
-  const fonts = [...css.matchAll(/url\(["']?(\/[^"')]+\.woff2)/g)].map((m) => m[1]).filter((u) => /inter-latin-|inter-latin-ext/.test(u));
+  const fonts = [...css.matchAll(/url\(["']?(\/[^"')]+\.woff2)/g)].map((m) => m[1]).filter((u) => /inter-latin-|inter-latin-ext|noto-sans-tamil/.test(u));
   await c.addAll([...new Set(fonts)]).catch(() => {});
 }
 self.addEventListener('install', (e) => {

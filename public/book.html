@@ -9,7 +9,7 @@
   <link rel="icon" href="/favicon.ico?v=3" sizes="any">
   <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=3">
   <link rel="stylesheet" href="/fonts.css">
-  <link rel="stylesheet" href="/app.css?v=24">
+  <link rel="stylesheet" href="/app.css?v=26">
   <style>
     textarea { width: 100%; padding: 13px 14px; border: 1.5px solid var(--line); border-radius: 12px; font: inherit; font-size: 16px; resize: vertical; min-height: 84px; outline: none; }
     textarea:focus { border-color: var(--pink); box-shadow: 0 0 0 3px var(--pink-soft); }
@@ -19,35 +19,35 @@
   </style>
 </head>
 <body>
-  <header class="top"><span class="brand" id="brand"><img class="wordmark" src="/brand/washbae-wordmark.png" alt="Washbae"><b>Pickup</b></span><span class="chip">Free pickup</span></header>
+  <header class="top"><span class="brand" id="brand"><img class="wordmark" src="/brand/washbae-wordmark.png" alt="Washbae"><b>Pickup</b></span><span class="langrow"><button class="lang" id="lang" type="button">தமிழ்</button></span></header>
   <main>
     <section id="formView">
-      <h1>book a <b class="p">pickup</b></h1>
-      <p class="kicker">We collect your clothes from your door · <a href="/my">prices &amp; my orders</a></p>
+      <h1 data-t>Book a pickup</h1>
+      <p class="kicker"><span data-t>We collect your clothes from your door</span> · <a href="/my" data-t>prices &amp; my orders</a></p>
       <form class="card" id="f" novalidate>
-        <div class="field"><label for="name">Your name</label><input id="name" type="text" maxlength="60" autocomplete="name" required></div>
-        <div class="field"><label for="phone">Mobile number</label><input id="phone" type="tel" inputmode="numeric" maxlength="14" autocomplete="tel" required placeholder="98429 27474"></div>
-        <div class="field"><label for="address">Pickup address</label><textarea id="address" maxlength="200" autocomplete="street-address" required placeholder="Door no, street, area, landmark"></textarea></div>
+        <div class="field"><label for="name" data-t>Your name</label><input id="name" type="text" maxlength="60" autocomplete="name" required></div>
+        <div class="field"><label for="phone" data-t>Mobile number</label><input id="phone" type="tel" inputmode="numeric" maxlength="14" autocomplete="tel" required placeholder="98429 27474"></div>
+        <div class="field"><label for="address" data-t>Pickup address</label><textarea id="address" maxlength="200" autocomplete="street-address" required data-tp placeholder="Door no, street, area, landmark"></textarea></div>
         <div class="row">
-          <div class="field"><label for="day">Day</label><select id="day"></select></div>
-          <div class="field"><label for="time">Time</label><select id="time">
+          <div class="field"><label for="day" data-t>Day</label><select id="day"></select></div>
+          <div class="field"><label for="time" data-t>Time</label><select id="time">
             <option>9 am – 12 pm</option><option>12 – 3 pm</option><option selected>3 – 6 pm</option><option>6 – 8 pm</option></select></div>
         </div>
-        <div class="field"><label for="notes">Anything we should know? (optional)</label><input id="notes" type="text" maxlength="200" placeholder="e.g. 2 silk sarees for dry clean"></div>
+        <div class="field"><label for="notes" data-t>Anything we should know? (optional)</label><input id="notes" type="text" maxlength="200" data-tp placeholder="e.g. 2 silk sarees for dry clean"></div>
         <input class="hp" id="website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true">
         <p class="err" id="err" role="alert"></p>
-        <button class="btn primary block" id="go">Book pickup</button>
+        <button class="btn primary block" id="go" data-t>Book pickup</button>
       </form>
     </section>
     <section id="doneView" class="hidden">
-      <h1>pickup <b class="p">booked</b></h1>
+      <h1 data-t>Pickup booked</h1>
       <p class="kicker" id="ref"></p>
       <div class="card dark">
-        <p style="margin:0 0 14px;line-height:1.5">We'll call or WhatsApp you before we arrive. Once your clothes are billed, you'll get a link to track them and pay online.</p>
-        <a class="btn wa block hidden" id="wa" target="_blank" rel="noopener">Message us on WhatsApp</a>
+        <p style="margin:0 0 14px;line-height:1.5" data-t>We'll call or WhatsApp you before we arrive. Once your clothes are billed, you'll get a link to track them and pay online.</p>
+        <a class="btn wa block hidden" id="wa" target="_blank" rel="noopener" data-t>Message us on WhatsApp</a>
       </div>
     </section>
   </main>
-  <script type="module" src="/book.js?v=11"></script>
+  <script type="module" src="/book.js?v=12"></script>
 </body>
 </html>

@@ -19,11 +19,13 @@ jobs:
     steps:
       - name: Health check
         run: |
-          for i in 1 2 3; do
-            BODY=$(curl -sS --max-time 100 "$APP_URL/healthz" || true)
-            echo "Try $i: $BODY"
-            echo "$BODY" | grep -q '"ok":true' && exit 0
-            sleep 20
+          # On the free plan the server sleeps; Render first answers with a "waking up" page. That is not
+          # an outage, so keep asking for up to 4 minutes before calling it one.
+          for i in $(seq 1 16); do
+            BODY=$(curl -sS --max-time 60 -H 'Accept: application/json' "$APP_URL/healthz" | head -c 200 | tr -d '\0' || true)
+            if echo "$BODY" | grep -q '"ok":true'; then echo "Up on try $i: $BODY"; exit 0; fi
+            echo "Try $i: not ready yet ($(echo "$BODY" | head -c 40 | tr '\n' ' '))"
+            sleep 15
           done
           echo "::error::Washbae is down or its database is unreachable."
           exit 1

@@ -41,7 +41,7 @@ test('failed payment, then paid online: one receipt, balances and the payments c
   // 4. The receipt opens and shows the same number.
   const receiptNo = now.payments[0].receiptNo;
   await page.locator('.receipts a').first().click();
-  await expect(page.locator('.head')).toContainText('PAYMENT RECEIPT');
+  await expect(page.locator('.head')).toContainText('Payment receipt');
   await expect(page.locator('.head .no')).toHaveText(receiptNo);
 
   // 5. The owner's payments check matches it and lists the failed attempt.

@@ -47,6 +47,7 @@ const settingsSchema = new Schema(
     logo: { type: Buffer, select: false }, // shop logo for bills and customer pages
     logoType: String,
     logoAt: Date,
+    wentLiveAt: Date, // when the owner cleared the test bills and started for real; can only happen once
     lastBackupAt: Date,
     // Accounts: where the books start, opening balances, SAC code and the Tally ledger names the CA uses.
     books: {
@@ -123,6 +124,7 @@ const orderSchema = new Schema(
     sgstPaise: { type: Number, default: 0 },
     gstin: String, // the shop's GSTIN at the time of billing
     customerGstin: String, // business customers: their GSTIN, for B2B invoices in GSTR-1
+    lang: { type: String, enum: ['en', 'ta'] }, // the customer's language, for the bill page and WhatsApp texts
     clientId: String, // set by the app for every bill, so a bill saved offline and sent twice is created once
     totalPaise: { type: Number, required: true },
     paidPaise: { type: Number, default: 0 },
@@ -189,6 +191,7 @@ const customerSchema = new Schema(
     name: { type: String, default: '', trim: true },
     addresses: { type: [String], default: [] },
     promos: { type: Boolean, default: true }, // happy to get offers on WhatsApp
+    lang: { type: String, enum: ['en', 'ta'] }, // language for pages and WhatsApp messages; empty = English
     lastLoginAt: Date,
     remindedAt: Date, // last automatic payment reminder
   },
@@ -399,3 +402,18 @@ export async function seedPrices() {
   if ((await Price.estimatedDocumentCount()) > 0) return;
   await Price.insertMany(PRICES.map((p, i) => ({ group: p.group, name: p.name, pricePaise: p.pricePaise, days: p.days, sort: i })));
 }
+
+// Photos of garments taken at the counter (stains, damage, missing buttons), so a claim is settled by looking.
+// Small JPEGs, kept in the database and deleted by themselves: 60 days after they are taken, or 14 days after
+// delivery, or 90 days after the customer reports a problem with that order (whichever applies last).
+export const PHOTO_MAX_PER_ORDER = 8;
+export const PHOTO_MAX_BYTES = 350 * 1024;
+export const PHOTO_STORE_MAX = 220 * 1024 * 1024; // the free database holds 512 MB in all
+const photoSchema = new Schema({
+  key: { type: String, required: true, unique: true }, // set by the phone, so a photo sent twice is stored once
+  order: { type: Schema.Types.ObjectId, ref: 'Order', required: true, index: true }, orderNo: String,
+  note: { type: String, default: '' }, data: { type: Buffer, required: true, select: false }, size: Number,
+  by: who, at: { type: Date, default: Date.now }, claim: { type: Boolean, default: false }, expiresAt: { type: Date, required: true },
+});
+photoSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+export const GarmentPhoto = model('GarmentPhoto', photoSchema);

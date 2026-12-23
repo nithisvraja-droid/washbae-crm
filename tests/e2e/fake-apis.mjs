@@ -42,7 +42,7 @@ http.createServer(async (req, res) => {
     if (req.method === 'POST' && /^\/graph\/[^/]+\/[^/]+\/messages$/.test(p)) {
       const b = JSON.parse(await readBody(req));
       const params = (b.template?.components?.find((c) => c.type === 'body')?.parameters || []).map((x) => x.text);
-      messages.push({ to: b.to, template: b.template?.name, params, at: Date.now() });
+      messages.push({ to: b.to, template: b.template?.name, lang: b.template?.language?.code, params, at: Date.now() });
       return json(res, 200, { messages: [{ id: id('wamid') }] });
     }
     if (p.startsWith('/graph/')) return json(res, 200, { data: [] });

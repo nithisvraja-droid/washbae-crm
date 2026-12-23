@@ -10,3 +10,5 @@ details.card summary::after { content: ' +'; color: var(--pink); }
 details[open].card summary::after { content: ' −'; }
 .plist .kv { padding: 8px 0; }
 .addr { display: grid; gap: 8px; }
+
+.langrow { display: flex; align-items: center; gap: 12px; }

@@ -1,3 +1,4 @@
+import { dateText } from '../public/i18n.js';
 // Pure bill logic: no database, so it is unit-tested in tests/bill.test.js.
 
 const IST_OFFSET_MS = 330 * 60 * 1000; // India is UTC+5:30
@@ -105,14 +106,19 @@ export function rupees(paise) {
   return '₹' + (paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 }
 
-export function formatDate(d) {
-  return new Date(d).toLocaleDateString('en-IN', {
+export function formatDate(d, lang = 'en') {
+  return dateText(lang, new Date(d).toLocaleDateString('en-IN', {
     timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short',
-  });
+  }));
 }
 
-export function billMessage(order, link) {
+// Ready-to-send WhatsApp texts for the one-tap buttons, in the customer's language.
+export function billMessage(order, link, lang = order.lang) {
   const pieces = order.items.reduce((n, i) => n + i.qty, 0);
+  if (lang === 'ta') {
+    return [`வணக்கம் ${order.customerName}, Washbae-க்கு நன்றி!`, `ஆர்டர் ${order.orderNo}: ${pieces} துணிகள்`, `மொத்தம்: ${rupees(order.totalPaise)}`,
+      `தயாராகும் நாள்: ${formatDate(order.dueDate, 'ta')}`, `பில்: ${link}`].join('\n');
+  }
   return [
     `Hi ${order.customerName}, thanks for choosing Washbae!`,
     `Order ${order.orderNo}: ${pieces} item${pieces === 1 ? '' : 's'}`,
@@ -122,14 +128,19 @@ export function billMessage(order, link) {
   ].join('\n');
 }
 
-export function readyMessage(order, link) {
-  const lines = [`Hi ${order.customerName}, your Washbae order ${order.orderNo} is ready for pickup!`];
-  if (order.balancePaise > 0) lines.push(`Balance to pay: ${rupees(order.balancePaise)}`);
-  lines.push(`Bill: ${link}`);
+export function readyMessage(order, link, lang = order.lang) {
+  const ta = lang === 'ta';
+  const lines = [ta ? `வணக்கம் ${order.customerName}, உங்கள் Washbae ஆர்டர் ${order.orderNo} தயார்!` : `Hi ${order.customerName}, your Washbae order ${order.orderNo} is ready for pickup!`];
+  if (order.balancePaise > 0) lines.push(`${ta ? 'செலுத்த வேண்டிய மீதி' : 'Balance to pay'}: ${rupees(order.balancePaise)}`);
+  lines.push(`${ta ? 'பில்' : 'Bill'}: ${link}`);
   return lines.join('\n');
 }
 
-export function receiptMessage(order, payment, link) {
+export function receiptMessage(order, payment, link, lang = order.lang) {
+  if (lang === 'ta') {
+    return [`வணக்கம் ${order.customerName}, Washbae ஆர்டர் ${order.orderNo}-க்கு ${rupees(payment.amountPaise)} (${payment.mode.toUpperCase()}) பெற்றுக்கொண்டோம்.`,
+      `ரசீது எண்: ${payment.receiptNo}`, order.balancePaise > 0 ? `மீதி: ${rupees(order.balancePaise)}` : 'முழுத் தொகையும் செலுத்தப்பட்டது. நன்றி!', `பில்: ${link}`].join('\n');
+  }
   return [
     `Hi ${order.customerName}, we received ${rupees(payment.amountPaise)} (${payment.mode.toUpperCase()}) for Washbae order ${order.orderNo}.`,
     `Receipt: ${payment.receiptNo}`,
@@ -138,12 +149,30 @@ export function receiptMessage(order, payment, link) {
   ].join('\n');
 }
 
-export function reminderMessage(name, duePaise, orderNos, payUrl) {
+export function feedbackMessage(order, link, lang = order.lang) {
+  return lang === 'ta' ? `வணக்கம் ${order.customerName}, உங்கள் ஆர்டர் ${order.orderNo} டெலிவரி ஆகிவிட்டது. நன்றி! எங்கள் சேவைக்கு மதிப்பெண் கொடுங்கள், 10 நொடி போதும்: ${link}`
+    : `Hi ${order.customerName}, your order ${order.orderNo} has been delivered. Thank you! Could you rate us? It takes 10 seconds: ${link}`;
+}
+
+export function reminderMessage(name, duePaise, orderNos, payUrl, lang = 'en') {
+  if (lang === 'ta') {
+    return [`வணக்கம் ${name}, Washbae-லிருந்து ஒரு நினைவூட்டல்: ${rupees(duePaise)} இன்னும் செலுத்த வேண்டியுள்ளது. ஆர்டர்: ${orderNos.join(', ')}.`,
+      payUrl ? `இங்கே செலுத்தலாம்: ${payUrl}` : 'கடையில் ரொக்கமாகவோ UPI மூலமாகவோ செலுத்தலாம்.', 'நன்றி!'].join('\n');
+  }
   return [
     `Hi ${name}, a gentle reminder from Washbae: ${rupees(duePaise)} is pending for order${orderNos.length > 1 ? 's' : ''} ${orderNos.join(', ')}.`,
     payUrl ? `Pay here: ${payUrl}` : 'You can pay at the shop by cash or UPI.',
     'Thank you!',
   ].join('\n');
+}
+
+export function onTheWayMessage(j, lang = 'en') {
+  if (lang === 'ta') {
+    return j.type === 'pickup' ? `வணக்கம் ${j.customerName}, Washbae-லிருந்து பேசுகிறேன். உங்கள் துணிகளை வாங்க வந்துகொண்டிருக்கிறேன்.`
+      : `வணக்கம் ${j.customerName}, Washbae-லிருந்து பேசுகிறேன். உங்கள் துணிகள்${j.orderNo ? ` (ஆர்டர் ${j.orderNo})` : ''} டெலிவரிக்குப் புறப்பட்டன. விரைவில் வந்து சேரும்.`;
+  }
+  return j.type === 'pickup' ? `Hi ${j.customerName}, this is Washbae. I'm on the way to pick up your clothes.`
+    : `Hi ${j.customerName}, this is Washbae. Your clothes${j.orderNo ? ` (order ${j.orderNo})` : ''} are out for delivery and will reach you soon.`;
 }
 
 /** "120", "120.50" -> paise. Rejects zero, negatives, and more than 2 decimals. */

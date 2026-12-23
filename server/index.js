@@ -11,16 +11,19 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import {
   User, Settings, Order, Price, Job, Customer, Otp, Notice, ErrorLog, Counter, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, PaymentEvent, AuditLog, Issue, ISSUE_TOPICS, nextIssueNo, STAGES, STATIONS, nextOrderNo, nextReceiptNo, nextRefundNo, nextJobNo, getSettings, seedPrices,
+  GarmentPhoto, PHOTO_MAX_PER_ORDER, PHOTO_MAX_BYTES, PHOTO_STORE_MAX,
 } from './models.js';
 import {
   InputError, expandRacks, normalizePhone, priceItems, computeTotals, dueDate, istDayRange, istDateRange, istYmd, rupees, formatDate,
-  billMessage, readyMessage, receiptMessage, reminderMessage, whatsappLink, parseRupees, upiLink, escapeHtml,
+  billMessage, readyMessage, receiptMessage, reminderMessage, feedbackMessage, onTheWayMessage, whatsappLink, parseRupees, upiLink, escapeHtml,
   csvRow, paiseToAmount,
 } from './bill.js';
 import { writeInvoicePdf } from './pdf.js';
 import { mountBooks } from './books.js';
 import { gstin as checkGstin } from './accounts.js';
 import { EJSON } from 'bson';
+import { tr, itemName, dateText, LANGS } from '../public/i18n.js';
+import { PRICES as SAMPLE_PRICES } from './prices.js';
 import { newSecret, verify as verifyTotp, otpauthUrl, newBackupCodes } from './totp.js';
 import {
   config as integrations, otpEnabled, sendWhatsApp, sendOtp, createPaymentLink, fetchPaymentLink, createRefund, verifyLinkCallback, verifyWebhook,
@@ -113,9 +116,18 @@ app.use((req, res, next) => {
 });
 const pct = (arr, p) => { if (!arr.length) return 0; const a = [...arr].sort((x, y) => x - y); return Math.round(a[Math.min(a.length - 1, Math.floor(p * a.length))]); };
 app.use(compression());
+app.use(/^\/api\/orders\/[a-f0-9]{24}\/photos$/, express.json({ limit: '600kb' })); // garment photos are bigger than anything else sent here
 app.use(express.json({ limit: '100kb', verify: (req, res, buf) => { if (req.url.startsWith('/api/razorpay/')) req.rawBody = buf.toString('utf8'); } }));
 app.use(express.urlencoded({ extended: false, limit: '5kb' }));
 app.use(cookieParser());
+// The reader's language for customer pages: ?lang=ta (the switch on a page) is remembered in a cookie.
+app.use((req, res, next) => {
+  const q = LANGS.includes(req.query.lang) ? req.query.lang : null;
+  if (q) res.cookie('lang', q, { sameSite: 'lax', secure: PROD, maxAge: 365 * 24 * 3600 * 1000 });
+  req.langPicked = q;
+  req.lang = q || (LANGS.includes(req.cookies.lang) ? req.cookies.lang : null);
+  next();
+});
 app.use(wrap(async (req, res, next) => {
   res.set({
     'Content-Security-Policy':
@@ -146,7 +158,8 @@ const ACTIONS = {
   'POST /api/orders/:id/payments': ['Payment received', 'money'], 'POST /api/orders/:id/refunds': ['Refund given', 'money'],
   'POST /api/orders/:id/cancel': ['Bill cancelled', 'money'], 'POST /api/orders/:id/status': ['Order status changed', 'order'],
   'POST /api/orders/:id/stage': ['Order moved to a station', 'order'], 'POST /api/orders/:id/handover': ['Pieces handed over', 'order'],
-  'POST /api/orders/:id/worker': ['Worker assigned to order', 'order'], 'POST /api/orders/late/notify': ['Late-order messages sent', 'order'],
+  'POST /api/orders/:id/worker': ['Worker assigned to order', 'order'], 'POST /api/orders/:id/photos': ['Garment photo added', 'order'], 'DELETE /api/photos/:id': ['Garment photo deleted', 'order'],
+  'PATCH /api/customers/:phone': ['Customer language changed', 'customer'], 'POST /api/golive/start': ['Test data cleared, went live', 'security'], 'POST /api/orders/late/notify': ['Late-order messages sent', 'order'],
   'POST /api/jobs': ['Pickup/delivery created', 'order'], 'POST /api/jobs/:id/assign': ['Pickup/delivery assigned', 'order'], 'POST /api/jobs/:id/close': ['Pickup/delivery closed', 'order'],
   'POST /api/dues/remind': ['Payment reminders sent', 'money'],
   'POST /api/expenses': ['Expense recorded', 'money'], 'POST /api/expenses/:id/pay': ['Supplier bill paid', 'money'], 'POST /api/expenses/:id/void': ['Expense cancelled', 'money'],
@@ -205,6 +218,9 @@ app.use(wrap(async (req, res, next) => {
     let summary = '';
     if (route === 'POST /api/orders/:id/payments' && lastPay) summary = `${rupees(lastPay.amountPaise)} ${lastPay.mode} · receipt ${lastPay.receiptNo}`;
     else if (route === 'POST /api/orders' && body) summary = `${rupees(body.totalPaise)} for ${body.customerName}${lastPay ? ` · paid ${rupees(lastPay.amountPaise)} ${lastPay.mode}, receipt ${lastPay.receiptNo}` : ''}`;
+    else if (route === 'POST /api/golive/start') summary = `Cleared: ${body?.reason || 'nothing'}`;
+    else if (route === 'POST /api/orders/:id/photos') summary = req.body?.note ? `Note: ${String(req.body.note).slice(0, 200)}` : 'No note';
+    else if (route === 'DELETE /api/photos/:id') summary = body?.note ? `Its note was: ${body.note}` : 'It had no note';
     else if (req.body?.reason) summary = `Reason: ${String(req.body.reason).slice(0, 200)}`;
     else if (isExport) summary = req.originalUrl.slice(0, 200);
     const by = req.user ? { id: req.user._id, name: req.user.name, role: req.user.role }
@@ -240,38 +256,48 @@ function view(o, req) {
     tagUrl: `/tag/${o._id}`,
     waBill: whatsappLink(o.customerPhone, billMessage(o, billUrl)),
     waReady: whatsappLink(o.customerPhone, readyMessage(o, billUrl)),
-    waFeedback: o.status === 'delivered' ? whatsappLink(o.customerPhone, `Hi ${o.customerName}, your order ${o.orderNo} has been delivered. Thank you! Could you rate us? It takes 10 seconds: ${billUrl}`) : null,
+    waFeedback: o.status === 'delivered' ? whatsappLink(o.customerPhone, feedbackMessage(o, billUrl)) : null,
     waReceipt: last ? whatsappLink(o.customerPhone, receiptMessage(o, { ...last, receiptNo: last.receiptNo || '—' }, billUrl)) : null,
   };
 }
 
 // ---------- automatic WhatsApp messages (only when the WhatsApp API is set up and switched on) ----------
+// `params` can be a function of the language, for messages that contain a date or a word like "washing".
+const customerLang = async (phone) => (await Customer.findOne({ phone }).select('lang').lean())?.lang || 'en';
+// Remembers a customer's language, and uses it on the orders and pickups they already have.
+async function setCustomerLang(phone, lang) {
+  if (!LANGS.includes(lang)) return;
+  await Customer.updateOne({ phone }, { $set: { lang } }, { upsert: true });
+  await Order.updateMany({ customerPhone: phone, lang: { $ne: lang } }, { $set: { lang } }, { timestamps: false });
+}
 async function notify(kind, phone, params, ref) {
   const s = await shop();
   if (!integrations().whatsapp || s.autoWhatsApp === false) return null;
+  const lang = kind === 'shop_alert' ? 'en' : await customerLang(phone);
+  if (typeof params === 'function') params = params(lang);
   // A message that failed because of the network or a busy WhatsApp server is tried again after 20 s and 2 min.
   // Messages WhatsApp refused (wrong number, template problem) are not retried. Login codes are never retried late.
-  let r = await sendWhatsApp(phone, kind, params);
+  let r = await sendWhatsApp(phone, kind, params, fetch, lang);
   for (const wait of kind === 'otp' ? [] : [20_000, 120_000]) {
     if (r.ok || !r.retry) break;
     await new Promise((ok) => setTimeout(ok, process.env.APP_ENV === 'test' ? 50 : wait));
-    r = await sendWhatsApp(phone, kind, params);
+    r = await sendWhatsApp(phone, kind, params, fetch, lang);
     if (r.ok) r.retried = true;
   }
-  await Notice.create({ kind, phone, ref, ok: r.ok, error: r.error || (r.retried ? 'sent on retry' : undefined) }).catch(() => {});
+  await Notice.create({ kind, phone, ref, ok: r.ok, error: r.error || (r.retried ? 'sent on retry' : r.fellBack ? 'sent in English: the Tamil template is not approved yet' : undefined) }).catch(() => {});
   if (!r.ok) console.error(`WhatsApp ${kind} to ${phone} failed: ${r.error}`);
   return r;
 }
 const later = (fn) => setImmediate(() => Promise.resolve().then(fn).catch((e) => console.error('notify:', e.message)));
 const billLink = (req, o) => `${origin(req)}/b/${o.token}`;
 const msg = {
-  received: (req, o) => notify('order_received', o.customerPhone, [o.customerName, o.orderNo, rupees(o.totalPaise), formatDate(o.dueDate), billLink(req, o)], o.orderNo),
-  processing: (req, o, stageName) => notify('processing', o.customerPhone, [o.customerName, o.orderNo, stageName], o.orderNo),
+  received: (req, o) => notify('order_received', o.customerPhone, (l) => [o.customerName, o.orderNo, rupees(o.totalPaise), formatDate(o.dueDate, l), billLink(req, o)], o.orderNo),
+  processing: (req, o, stageName) => notify('processing', o.customerPhone, (l) => [o.customerName, o.orderNo, l === 'ta' ? tr('ta', stageName) : stageName.toLowerCase()], o.orderNo),
   ready: (req, o) => notify('order_ready', o.customerPhone, [o.customerName, o.orderNo, rupees(o.balancePaise), billLink(req, o)], o.orderNo),
-  outForDelivery: (o, by) => notify('out_for_delivery', o.customerPhone, [o.customerName, o.orderNo, by || 'our delivery staff'], o.orderNo),
+  outForDelivery: (o, by) => notify('out_for_delivery', o.customerPhone, (l) => [o.customerName, o.orderNo, by || tr(l, 'our delivery staff')], o.orderNo),
   receipt: (req, o, p) => notify('payment_receipt', o.customerPhone, [o.customerName, rupees(p.amountPaise), o.orderNo, p.receiptNo, rupees(o.balancePaise)], p.receiptNo),
   feedback: (req, o) => notify('feedback_request', o.customerPhone, [o.customerName, o.orderNo, billLink(req, o)], o.orderNo),
-  pickup: (j) => notify('pickup_confirmed', j.customerPhone, [j.customerName, j.jobNo, j.slot || 'the earliest slot'], j.jobNo),
+  pickup: (j) => notify('pickup_confirmed', j.customerPhone, (l) => [j.customerName, j.jobNo, j.slot ? dateText(l, j.slot) : tr(l, 'the earliest slot')], j.jobNo),
   delayed: (o) => notify('order_delayed', o.customerPhone, [o.customerName, o.orderNo], o.orderNo),
   // Alert to the shop's own numbers (Shop settings → Alert numbers)
   shop: async (what, ref, name, phone, detail) => {
@@ -514,9 +540,9 @@ app.get('/api/customers/lookup', needLogin, wrap(async (req, res) => {
   const last = await Order.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean();
   const job = last ? null : await Job.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean();
   const src = last || job;
-  if (src) return res.json({ name: src.customerName, address: src.address || '' });
-  const c = await Customer.findOne({ phone }).select('name addresses').lean(); // imported or app-only customers
-  res.json(c?.name ? { name: c.name, address: c.addresses?.[0] || '' } : null);
+  const c = await Customer.findOne({ phone }).select('name addresses lang').lean(); // also imported or app-only customers
+  if (src) return res.json({ name: src.customerName, address: src.address || '', lang: c?.lang || '' });
+  res.json(c?.name ? { name: c.name, address: c.addresses?.[0] || '', lang: c.lang || '' } : null);
 }));
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 app.get('/api/customers', needLogin, wrap(async (req, res) => {
@@ -542,11 +568,19 @@ app.get('/api/customers/:phone', needLogin, wrap(async (req, res) => {
   const live = orders.filter((o) => o.status !== 'cancelled');
   const rated = orders.filter((o) => o.feedback?.rating);
   res.json({
-    phone, name: c?.name || orders[0]?.customerName, addresses: c?.addresses || [], promos: c?.promos !== false, portal: !!c?.lastLoginAt,
+    phone, name: c?.name || orders[0]?.customerName, addresses: c?.addresses || [], promos: c?.promos !== false, portal: !!c?.lastLoginAt, lang: c?.lang || 'en',
     since: orders[orders.length - 1]?.createdAt || c?.createdAt, orders,
     billedPaise: live.reduce((n, o) => n + o.totalPaise, 0), duePaise: live.reduce((n, o) => n + o.balancePaise, 0),
     rating: rated.length ? rated.reduce((n, o) => n + o.feedback.rating, 0) / rated.length : null,
   });
+}));
+
+app.patch('/api/customers/:phone', needLogin, wrap(async (req, res) => {
+  const phone = normalizePhone(req.params.phone);
+  if (!LANGS.includes(req.body?.lang)) throw new InputError('Choose English or Tamil');
+  if (!(await Customer.exists({ phone })) && !(await Order.exists({ customerPhone: phone }))) throw new InputError('Customer not found');
+  await setCustomerLang(phone, req.body.lang);
+  res.json({ ok: true, lang: req.body.lang });
 }));
 
 // ---------- orders ----------
@@ -592,11 +626,14 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
   const customerGstin = checkGstin(b.customerGstin, 'Customer GSTIN') || undefined;
   const address = text(b.address || job?.address, 200, 'address');
   const notes = text(b.notes, 300, 'garment notes');
+  // The language picked on the bill, else what this customer used before.
+  if (LANGS.includes(b.lang)) await setCustomerLang(customerPhone, b.lang);
+  const lang = LANGS.includes(b.lang) ? b.lang : await customerLang(customerPhone);
   const { seq, orderNo } = await nextOrderNo();
   let order;
   try {
     order = await Order.create({
-      orderNo, seq, clientId, customerName, customerPhone, customerGstin, items, ...t, gstin: t.gstPaise > 0 ? s.gstin : '',
+      orderNo, seq, clientId, lang, customerName, customerPhone, customerGstin, items, ...t, gstin: t.gstPaise > 0 ? s.gstin : '',
       paidPaise, balancePaise: t.totalPaise - paidPaise, payments,
       status: 'received', stage: 'received', history: [{ status: 'received', by: me(req), at: billedAt, ...(billedAt < new Date(Date.now() - 60000) ? { note: 'Billed offline' } : {}) }],
       address, notes, verified: Boolean(b.verified),
@@ -615,6 +652,7 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
     order.createdAt = billedAt;
   }
   await Customer.updateOne({ phone: customerPhone }, { $setOnInsert: { name: customerName, addresses: order.address ? [order.address] : [] } }, { upsert: true }).catch(() => {});
+  await Customer.updateOne({ phone: customerPhone, name: '' }, { $set: { name: customerName, ...(order.address ? { addresses: [order.address] } : {}) } }).catch(() => {});
   if (job) {
     await Job.updateOne({ _id: job._id }, {
       $set: { status: 'done', order: order._id, orderNo, ...(job.assignedTo?.id ? {} : { assignedTo: me(req) }) },
@@ -643,11 +681,51 @@ app.get('/api/orders', needLogin, wrap(async (req, res) => {
     .select('orderNo customerName customerPhone totalPaise balancePaise status stage shelf dueDate createdAt items.qty worker').lean());
 }));
 
+// ---------- garment photos ----------
+const photosOf = (id) => GarmentPhoto.find({ order: id }).sort({ at: 1 }).select('note size by at expiresAt').lean();
+app.post('/api/orders/:id/photos', needLogin, wrap(async (req, res) => {
+  const b = req.body || {};
+  const key = cleanClientId(b.key);
+  if (!key) throw new InputError('Take the photo again');
+  const o = await Order.findById(oid(req.params.id)).lean();
+  if (!o) throw new InputError('Order not found');
+  if (o.status === 'cancelled') throw new InputError('This bill is cancelled');
+  const done = async () => res.status(201).json({ ...view(o, req), photos: await photosOf(o._id) });
+  if (await GarmentPhoto.exists({ key })) return done(); // the phone sent it again after a dropped connection
+  const m = String(b.image || '').match(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/);
+  const data = m && Buffer.from(m[1], 'base64');
+  if (!data || data.length < 200 || data.readUInt16BE(0) !== 0xffd8) throw new InputError('That is not a photo. Take it again.');
+  if (data.length > PHOTO_MAX_BYTES) throw new InputError('The photo is too big. Take it again.');
+  if ((await GarmentPhoto.countDocuments({ order: o._id })) >= PHOTO_MAX_PER_ORDER) throw new InputError(`Up to ${PHOTO_MAX_PER_ORDER} photos per bill`);
+  const [used] = await GarmentPhoto.aggregate([{ $group: { _id: null, n: { $sum: '$size' } } }]);
+  if ((used?.n || 0) + data.length > PHOTO_STORE_MAX) {
+    critical('photo storage full', 'Garment photos have used their share of the database. Move to a bigger database plan.');
+    throw new InputError('Photo storage is full. Tell the owner. The bill itself is saved.');
+  }
+  // Delivered already: the shorter time applies from now.
+  const days = o.status === 'delivered' ? 14 : 60;
+  await GarmentPhoto.create({ key, order: o._id, orderNo: o.orderNo, note: text(b.note, 120, 'photo note'), data, size: data.length, by: me(req), expiresAt: new Date(Date.now() + days * 86400000) })
+    .catch((e) => { if (e?.code !== 11000) throw e; });
+  return done();
+}));
+const sendPhoto = (res, p) => res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=3600' }).send(Buffer.from(p.data.buffer || p.data));
+app.get('/api/photos/:id', needLogin, wrap(async (req, res) => {
+  const p = await GarmentPhoto.findById(oid(req.params.id, 'Photo')).select('+data').lean();
+  if (!p) return res.status(404).json({ error: 'This photo was deleted' });
+  sendPhoto(res, p);
+}));
+// Owner only: photos are evidence, so counter staff can add them but not remove them.
+app.delete('/api/photos/:id', needLogin, needOwner, wrap(async (req, res) => {
+  const p = await GarmentPhoto.findByIdAndDelete(oid(req.params.id, 'Photo')).select('orderNo note').lean();
+  if (!p) throw new InputError('This photo was already deleted');
+  res.json({ ok: true, orderNo: p.orderNo, note: p.note });
+}));
+
 app.get('/api/orders/:id', needLogin, wrap(async (req, res) => {
   const o = await Order.findById(oid(req.params.id)).lean();
   if (!o) throw new InputError('Order not found');
-  const jobs = await Job.find({ order: o._id }).sort({ createdAt: 1 }).lean();
-  res.json({ ...view(o, req), jobs });
+  const [jobs, photos] = await Promise.all([Job.find({ order: o._id }).sort({ createdAt: 1 }).lean(), photosOf(o._id)]);
+  res.json({ ...view(o, req), jobs, photos });
 }));
 
 app.post('/api/orders/:id/payments', needLogin, wrap(async (req, res) => {
@@ -673,11 +751,14 @@ const NEXT = { ready: ['received'], delivered: ['received', 'ready'] };
 async function setStatus(id, status, by, note) {
   const set = { status };
   if (status === 'ready') set.stage = 'shelf';
-  return Order.findOneAndUpdate(
+  const o = await Order.findOneAndUpdate(
     { _id: id, status: { $in: NEXT[status] } },
     { $set: set, $push: { history: { status, at: new Date(), by, note } } },
     { new: true, lean: true }
   );
+  // Photos are kept 14 days after delivery, unless the customer has reported a problem with this order.
+  if (o && status === 'delivered') await GarmentPhoto.updateMany({ order: o._id, claim: { $ne: true } }, { $set: { expiresAt: new Date(Date.now() + 14 * 86400000) } });
+  return o;
 }
 app.post('/api/orders/:id/status', needLogin, wrap(async (req, res) => {
   const status = req.body?.status;
@@ -764,7 +845,7 @@ app.post('/api/orders/:id/stage', needLogin, wrap(async (req, res) => {
   if (!o) throw new InputError('Only orders still in process can move between stations');
   const moves = o.history.filter((h) => STATIONS.includes(h.status)).length;
   if (stage === 'shelf') later(() => msg.ready(req, o));
-  else if (moves === 1) later(() => msg.processing(req, o, STAGE_LABEL[stage].toLowerCase()));
+  else if (moves === 1) later(() => msg.processing(req, o, STAGE_LABEL[stage]));
   res.json(view(o, req));
 }));
 
@@ -890,12 +971,13 @@ app.get('/api/dues', needLogin, wrap(async (req, res) => {
     { $group: { _id: '$customerPhone', name: { $last: '$customerName' }, duePaise: { $sum: '$balancePaise' }, orders: { $push: { no: '$orderNo', id: '$_id', token: '$token', status: '$status' } }, since: { $first: '$createdAt' } } },
     { $sort: { duePaise: -1 } },
   ]);
+  const langs = new Map((await Customer.find({ phone: { $in: rows.map((r) => r._id) }, lang: 'ta' }).select('phone lang').lean()).map((c) => [c.phone, c.lang]));
   res.json(rows.map((r) => {
     const payUrl = `${origin(req)}/b/${r.orders[0].token}`;
     return {
       phone: r._id, name: r.name, duePaise: r.duePaise, since: r.since,
       orders: r.orders.map(({ token, ...o }) => o),
-      waReminder: whatsappLink(r._id, reminderMessage(r.name, r.duePaise, r.orders.map((o) => o.no), payUrl)),
+      waReminder: whatsappLink(r._id, reminderMessage(r.name, r.duePaise, r.orders.map((o) => o.no), payUrl, langs.get(r._id))),
     };
   }));
 }));
@@ -1035,6 +1117,49 @@ app.get('/api/audit', needLogin, needOwner, wrap(async (req, res) => {
   res.json({ rows, people: people.filter(Boolean).sort() });
 }));
 app.get('/api/audit/verify', needLogin, needOwner, wrap(async (req, res) => res.json(await verifyAudit())));
+
+// ---------- going live: what is set up, what is still missing, and a one-time fresh start ----------
+// Bills made while trying the app out. More than this and it is no longer a trial, so the fresh start refuses.
+const TRIAL_MAX = 80;
+app.get('/api/golive', needLogin, needOwner, wrap(async (req, res) => {
+  const [s, bills, bookings, staff, prices, days] = await Promise.all([
+    Settings.findById('shop').select('+backupKeyHash').lean(), Order.countDocuments(), Job.countDocuments(), User.countDocuments({ active: true, builtIn: { $ne: true } }),
+    Price.find({ active: true }).select('group name pricePaise').lean(),
+    Order.aggregate([{ $group: { _id: { $dateToString: { date: '$createdAt', format: '%Y-%m-%d', timezone: 'Asia/Kolkata' } }, bills: { $sum: 1 }, paise: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 0, '$totalPaise'] } } } }, { $sort: { _id: -1 } }, { $limit: 14 }]),
+  ]);
+  const i = integrations();
+  const sample = new Map(SAMPLE_PRICES.map((p) => [`${p.group}|${p.name}`, p.pricePaise]));
+  const stillSample = prices.filter((p) => sample.get(`${p.group}|${p.name}`) === p.pricePaise).length;
+  const backupAge = s.lastBackupAt ? (Date.now() - new Date(s.lastBackupAt)) / 3600000 : null;
+  res.json({
+    wentLiveAt: s.wentLiveAt || null, bills, bookings, trialMax: TRIAL_MAX, days,
+    done: {
+      shop: Boolean(s.address && s.phone), prices: prices.length > 0 && stillSample < prices.length / 2, gst: Boolean(s.gstin && s.gstRate > 0),
+      staff: staff > 0, twoStep: Boolean(req.user.totpOn), backupKey: Boolean(s.backupKeyHash), backup: backupAge !== null && backupAge < 30,
+      whatsapp: i.whatsapp, alerts: (s.alertPhones || []).length > 0, upi: Boolean(s.upiId), razorpay: i.payments && i.webhook && i.paymentsMode === 'live', books: Boolean(s.books?.startDate),
+    },
+    info: { stillSample, priceCount: prices.length, gstRate: s.gstRate || 0, paymentsMode: i.paymentsMode },
+  });
+}));
+// Clears the trial bills so real bill numbers start at WB-0001. Works once, only for the owner with their PIN,
+// and only while there are few enough bills for them to be a trial. The activity log is kept.
+app.post('/api/golive/start', needLogin, needOwner, rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(5), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
+  if (String(req.body?.confirm || '').trim().toUpperCase() !== 'START FRESH') throw new InputError('Type START FRESH to confirm');
+  if (!same(pinKey(String(req.body?.pin || '').trim()), req.user.pinKey)) return res.status(400).json({ error: 'Wrong PIN' });
+  const s = await Settings.findById('shop').lean();
+  if (s.wentLiveAt) throw new InputError('This was already done. Real bills can never be cleared from the app.');
+  const bills = await Order.countDocuments();
+  if (bills > TRIAL_MAX) throw new InputError(`There are ${bills} bills here. That is more than a trial, so they will not be deleted. Ask your developer.`);
+  const cleared = {};
+  for (const [name, M] of [['photos', GarmentPhoto], ['issues', Issue], ['bookings', Job], ['payment events', PaymentEvent], ['message log', Notice], ['cash counts', CashClose],
+    ['cash entries', CashEntry], ['expenses', Expense], ['Tally exports', TallyExport], ['customers', Customer], ['bills', Order]]) {
+    cleared[name] = (await M.deleteMany({})).deletedCount;
+  }
+  await Counter.deleteMany({ _id: { $in: ['order', 'job', 'receipt', 'refund', 'issue', 'expense', 'cash'] } });
+  await Settings.updateOne({ _id: 'shop' }, { $set: { wentLiveAt: new Date() } });
+  shopCache = null;
+  res.json({ ok: true, cleared, reason: Object.entries(cleared).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(', ') });
+}));
 
 // Payments check: every rupee received on a day, matched to a bill and a receipt, plus anything that does not add up.
 app.get('/api/reconcile', needLogin, needOwner, wrap(async (req, res) => {
@@ -1271,15 +1396,16 @@ app.get('/api/dashboard', needLogin, needOwner, wrap(async (req, res) => {
 }));
 
 // ---------- pickup & delivery jobs ----------
-const jobView = (j) => ({ ...j, mapsUrl: mapsLink(j.address), waOnTheWay: whatsappLink(j.customerPhone,
-  j.type === 'pickup' ? `Hi ${j.customerName}, this is Washbae. I'm on the way to pick up your clothes.` : `Hi ${j.customerName}, this is Washbae. Your clothes${j.orderNo ? ` (order ${j.orderNo})` : ''} are out for delivery and will reach you soon.`) });
+const jobView = (j, lang) => ({ ...j, mapsUrl: mapsLink(j.address), waOnTheWay: whatsappLink(j.customerPhone, onTheWayMessage(j, lang)) });
 
 app.get('/api/jobs', needLogin, wrap(async (req, res) => {
   const v = req.query.view || (req.user.role === 'owner' ? 'open' : 'mine');
   const filter = v === 'mine' ? { 'assignedTo.id': req.user._id, status: { $in: ['open', 'assigned'] } }
     : v === 'done' ? { status: { $in: ['done', 'cancelled'] } }
       : { status: { $in: ['open', 'assigned'] } };
-  res.json((await Job.find(filter).sort({ status: 1, createdAt: -1 }).limit(100).lean()).map(jobView));
+  const jobs = await Job.find(filter).sort({ status: 1, createdAt: -1 }).limit(100).lean();
+  const ta = new Set((await Customer.find({ phone: { $in: jobs.map((j) => j.customerPhone) }, lang: 'ta' }).select('phone').lean()).map((c) => c.phone));
+  res.json(jobs.map((j) => jobView(j, ta.has(j.customerPhone) ? 'ta' : 'en')));
 }));
 
 app.post('/api/jobs', needLogin, wrap(async (req, res) => {
@@ -1301,7 +1427,7 @@ app.post('/api/jobs', needLogin, wrap(async (req, res) => {
     history: [{ status: 'open', by: me(req) }], createdBy: me(req),
   });
   if (order && !order.address) await Order.updateOne({ _id: order._id }, { $set: { address: job.address } });
-  res.status(201).json(jobView(job.toObject()));
+  res.status(201).json(jobView(job.toObject(), await customerLang(job.customerPhone)));
 }));
 
 app.post('/api/jobs/:id/assign', needLogin, wrap(async (req, res) => {
@@ -1323,7 +1449,7 @@ app.post('/api/jobs/:id/assign', needLogin, wrap(async (req, res) => {
   j.history.push({ status: j.status, by: me(req), note: to ? `Assigned to ${to.name}` : 'Unassigned' });
   await j.save();
   if (to && j.type === 'delivery' && j.order) later(async () => { const o = await Order.findById(j.order).lean(); if (o) await msg.outForDelivery(o, to.name); });
-  res.json(jobView(j.toObject()));
+  res.json(jobView(j.toObject(), await customerLang(j.customerPhone)));
 }));
 
 app.post('/api/jobs/:id/close', needLogin, wrap(async (req, res) => {
@@ -1340,7 +1466,7 @@ app.post('/api/jobs/:id/close', needLogin, wrap(async (req, res) => {
   if (!j.assignedTo?.id) j.assignedTo = me(req);
   j.history.push({ status, by: me(req), note: text(req.body?.note, 120, 'note') || undefined });
   await j.save();
-  res.json(jobView(j.toObject()));
+  res.json(jobView(j.toObject(), await customerLang(j.customerPhone)));
 }));
 
 // ---------- customer portal: public pickup booking ----------
@@ -1375,6 +1501,7 @@ app.post('/api/public/book', rateLimit({ windowMs: 60 * 60 * 1000, limit: lim(5)
     job = made.job;
     if (made.fresh) {
       await Customer.updateOne({ phone: job.customerPhone }, { $setOnInsert: { name: job.customerName, addresses: [job.address] } }, { upsert: true }).catch(() => {});
+      if (LANGS.includes(b.lang)) await setCustomerLang(job.customerPhone, b.lang).catch(() => {});
       later(() => msg.pickup(job));
       later(() => msg.shop('pickup booking', job.jobNo, job.customerName, job.customerPhone, `${job.slot || 'earliest slot'} · ${job.address}${job.notes ? ` · ${job.notes}` : ''}`));
     }
@@ -1415,10 +1542,11 @@ const custLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: lim(10), standard
 app.get('/api/public/prices', wrap(async (req, res) => {
   res.json(await Price.find({ active: true }).sort({ sort: 1, group: 1, name: 1 }).select('-_id group name pricePaise days').lean());
 }));
-async function customerLogin(res, phone) {
+async function customerLogin(req, res, phone) {
   const last = (await Order.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean())
     || (await Job.findOne({ customerPhone: phone }).sort({ createdAt: -1 }).select('customerName address').lean());
   await Customer.updateOne({ phone }, { $set: { lastLoginAt: new Date() }, $setOnInsert: { name: last?.customerName || '', addresses: last?.address ? [last.address] : [] } }, { upsert: true });
+  if (req.lang) await setCustomerLang(phone, req.lang);
   res.cookie('wc', `${phone}.${custSig(phone)}`, COOKIE).json({ ok: true });
 }
 // One-time code by WhatsApp or SMS. Works for new customers too: verifying the code creates their account.
@@ -1429,7 +1557,7 @@ app.post('/api/my/otp', custLimit, wrap(async (req, res) => {
   if ((await Otp.countDocuments({ phone, createdAt: { $gt: new Date(Date.now() - 3600000) } })) >= 5) throw new InputError('Too many codes for this number. Try again in an hour.');
   const code = String(randomInt(100000, 1000000));
   const otp = await Otp.create({ phone, hash: hmac(`otp|${phone}|${code}`), expiresAt: new Date(Date.now() + 10 * 60000) });
-  const sent = await sendOtp(phone, code);
+  const sent = await sendOtp(phone, code, fetch, req.lang || await customerLang(phone));
   if (!sent.ok) {
     await Otp.deleteOne({ _id: otp._id });
     console.error('OTP send failed:', sent.error);
@@ -1451,7 +1579,7 @@ app.post('/api/my/verify', custLimit, wrap(async (req, res) => {
   }
   await Otp.deleteMany({ phone });
   audit({ action: 'Customer logged in', kind: 'security', by: { name: `customer ${phone}`, role: 'customer' }, ip: req.ip });
-  await customerLogin(res, phone);
+  await customerLogin(req, res, phone);
 }));
 app.post('/api/my/login', custLimit, wrap(async (req, res) => {
   if (otpEnabled()) throw new InputError('Log in with the code we send to your mobile');
@@ -1459,8 +1587,8 @@ app.post('/api/my/login', custLimit, wrap(async (req, res) => {
   const ref = String(req.body?.ref || '').trim().toUpperCase().replace(/\s/g, '').slice(0, 12);
   const ok = /^WB-\d+$/.test(ref) ? await Order.exists({ customerPhone: phone, orderNo: ref })
     : /^J-\d+$/.test(ref) ? await Job.exists({ customerPhone: phone, jobNo: ref }) : null;
-  if (!ok) return res.status(401).json({ error: "That number and bill don't match. Use a bill number (WB-…) or booking number (J-…) sent to this mobile." });
-  await customerLogin(res, phone);
+  if (!ok) return res.status(401).json({ error: tr(req.lang, "That number and bill don't match. Use a bill number (WB-…) or booking number (J-…) sent to this mobile.") });
+  await customerLogin(req, res, phone);
 }));
 app.post('/api/my/logout', (req, res) => res.clearCookie('wc', COOKIE).json({ ok: true }));
 app.get('/api/my', needCustomer, wrap(async (req, res) => {
@@ -1474,7 +1602,7 @@ app.get('/api/my', needCustomer, wrap(async (req, res) => {
   ]);
   const duePaise = orders.filter((o) => o.status !== 'cancelled').reduce((n, o) => n + o.balancePaise, 0);
   res.json({
-    profile: { phone, name: c?.name || orders[0]?.customerName || '', addresses: c?.addresses || [], promos: c?.promos !== false },
+    profile: { phone, name: c?.name || orders[0]?.customerName || '', addresses: c?.addresses || [], promos: c?.promos !== false, lang: c?.lang || '' },
     shop: { shopName: s.shopName, phone: s.phone, address: s.address, hours: s.hours || '', logoV: s.logoAt ? new Date(s.logoAt).getTime() : 0 },
     duePaise, payAll: s.upiId && duePaise > 0 ? upiLink(s.upiId, s.shopName, duePaise, 'Dues') : null,
     orders: orders.map(({ token, payments, items, ...o }) => ({ ...o, pieces: items.reduce((n, i) => n + i.qty, 0), billUrl: `/b/${token}` })),
@@ -1493,6 +1621,7 @@ app.patch('/api/my/profile', needCustomer, wrap(async (req, res) => {
   }
   if (b.promos !== undefined) set.promos = Boolean(b.promos);
   await Customer.updateOne({ phone: req.customer }, { $set: set }, { upsert: true });
+  if (b.lang !== undefined) await setCustomerLang(req.customer, b.lang);
   res.json({ ok: true });
 }));
 app.post('/api/my/book', needCustomer, rateLimit({ windowMs: 60 * 60 * 1000, limit: lim(5), standardHeaders: true, legacyHeaders: false }), wrap(async (req, res) => {
@@ -1614,6 +1743,7 @@ async function createIssue({ phone, name, order, topic, message }) {
   if (open >= 5) throw new InputError('You already have 5 open issues. The shop will call you soon.');
   const issue = await Issue.create({ issueNo: await nextIssueNo(), customerPhone: phone, customerName: name || order?.customerName || '',
     orderNo: order?.orderNo, order: order?._id, topic, message: msgText });
+  if (order) await GarmentPhoto.updateMany({ order: order._id }, { $set: { claim: true, expiresAt: new Date(Date.now() + 90 * 86400000) } });
   later(() => msg.shop('customer issue', issue.issueNo, issue.customerName || '-', phone, `${topic}${order ? ` · ${order.orderNo}` : ''}: ${msgText.slice(0, 200)}`));
   return issue;
 }
@@ -1639,7 +1769,9 @@ app.post('/b/:token/issue', custLimit, wrap(async (req, res) => {
 }));
 app.get('/api/issues', needLogin, wrap(async (req, res) => {
   const status = req.query.status === 'resolved' ? 'resolved' : 'open';
-  res.json(await Issue.find({ status }).sort({ createdAt: status === 'open' ? 1 : -1 }).limit(200).lean());
+  const list = await Issue.find({ status }).sort({ createdAt: status === 'open' ? 1 : -1 }).limit(200).lean();
+  const photos = await GarmentPhoto.find({ order: { $in: list.map((i) => i.order).filter(Boolean) } }).sort({ at: 1 }).select('order note at by').lean();
+  res.json(list.map((i) => ({ ...i, photos: photos.filter((p) => String(p.order) === String(i.order)) })));
 }));
 app.post('/api/issues/:id', needLogin, wrap(async (req, res) => {
   const resolution = text(req.body?.resolution, 200, 'what was done', true);
@@ -1735,70 +1867,85 @@ app.get('/b/:token', wrap(async (req, res) => {
   const o = await findByToken(String(req.params.token));
   res.set('Cache-Control', 'no-store');
   res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
-  if (!o) return res.status(404).type('html').send(page(s, 'Bill not found', '<p class="muted">This bill link is not valid.</p>'));
+  const lang = req.lang || o?.lang || 'en';
   const e = escapeHtml;
+  const T = (x, v) => e(tr(lang, x, v));
+  if (!o) return res.status(404).type('html').send(page(s, tr(lang, 'Bill not found'), `<p class="muted">${T('This bill link is not valid.')}</p>`, false, T('Bill & tracking'), lang));
+  // Switching the language here also switches this customer's WhatsApp messages.
+  if (req.langPicked && req.langPicked !== o.lang) await setCustomerLang(o.customerPhone, req.langPicked);
+  const photos = await photosOf(o._id);
   const delivery = await Job.findOne({ order: o._id, type: 'delivery', status: { $ne: 'cancelled' } }).sort({ createdAt: -1 }).lean();
   const stage = o.stage || (o.status === 'received' ? 'received' : 'shelf');
   // One line per station the order actually goes through: stations it skipped (an iron-only order skips washing) are left out.
   const passed = new Set(o.history.map((h) => h.status));
   const finished = ['ready', 'delivered'].includes(o.status);
   const curIdx = STAGES.indexOf(stage);
-  const steps = [['Received', true, '']];
+  const steps = [['Received', true, '']]; // labels are translated when drawn
   for (const k of STATIONS) {
     const i = STAGES.indexOf(k);
     const visited = passed.has(k) || stage === k;
     if (k === 'drycleaning' && !visited) continue; // dry cleaning shows only for orders that use it
     if (!visited && (finished || i < curIdx)) continue;
     if (!visited && k === 'washing' && passed.has('drycleaning')) continue;
-    steps.push([STAGE_LABEL[k], visited && (finished || i <= curIdx), stage === k && !finished ? 'now' : '']);
+    steps.push([STAGE_LABEL[k], visited && (finished || i <= curIdx), stage === k && !finished ? tr(lang, 'now') : '']);
   }
-  steps.push(['Ready', finished, o.status === 'ready' && o.shelf ? `Shelf ${o.shelf}` : '']);
-  if (delivery) steps.push(['Out for delivery', o.status === 'delivered' || delivery.status === 'assigned', delivery.assignedTo?.name && o.status !== 'delivered' ? `with ${delivery.assignedTo.name}` : '']);
+  steps.push(['Ready', finished, o.status === 'ready' && o.shelf ? tr(lang, 'Shelf {shelf}', { shelf: o.shelf }) : '']);
+  if (delivery) steps.push(['Out for delivery', o.status === 'delivered' || delivery.status === 'assigned', delivery.assignedTo?.name && o.status !== 'delivered' ? tr(lang, 'with {name}', { name: delivery.assignedTo.name }) : '']);
   const handed = o.items.reduce((n, i) => n + Math.min(i.qty, i.deliveredQty || 0), 0);
   const pcs = o.items.reduce((n, i) => n + i.qty, 0);
-  if (handed > 0 && o.status !== 'delivered') steps.push(['Partly collected', true, `${handed} of ${pcs} pieces`]);
+  if (handed > 0 && o.status !== 'delivered') steps.push(['Partly collected', true, tr(lang, '{n} of {total} pieces', { n: handed, total: pcs })]);
   steps.push([delivery ? 'Delivered' : 'Collected', o.status === 'delivered', '']);
-  const track = o.status === 'cancelled' ? '<p class="cancel">This order was cancelled.</p>'
-    : `<ol class="track">${steps.map(([label, done, extra]) => `<li class="${done ? 'done' : ''}">${label}${extra ? ` <small>· ${e(extra)}</small>` : ''}</li>`).join('')}</ol>`;
-  const rows = o.items.map((i) => `<tr><td>${e(i.name)}<br><small>${i.qty} × ${rupees(i.unitPaise)}</small></td><td class="r">${rupees(i.linePaise)}</td></tr>`).join('');
+  const track = o.status === 'cancelled' ? `<p class="cancel">${T('This order was cancelled.')}</p>`
+    : `<ol class="track">${steps.map(([label, done, extra]) => `<li class="${done ? 'done' : ''}">${T(label)}${extra ? ` <small>· ${e(extra)}</small>` : ''}</li>`).join('')}</ol>`;
+  const rows = o.items.map((i) => `<tr><td>${e(itemName(lang, i.name))}<br><small>${i.qty} × ${rupees(i.unitPaise)}</small></td><td class="r">${rupees(i.linePaise)}</td></tr>`).join('');
   const label = { received: 'In process', ready: 'Ready for pickup', delivered: 'Delivered', cancelled: 'Cancelled' }[o.status];
   const due = o.balancePaise > 0 && o.status !== 'cancelled';
-  const online = due && integrations().payments ? `<a class="btn" href="/b/${e(o.token)}/pay">Pay ${rupees(o.balancePaise)} online</a><p class="mono small center">UPI, cards, net banking, wallets</p>` : '';
-  const upi = due && s.upiId ? `<a class="btn ${online ? 'ghost' : ''}" href="${e(upiLink(s.upiId, s.shopName, o.balancePaise, o.orderNo))}">Pay ${rupees(o.balancePaise)} by UPI app</a>` : '';
-  const pay = (req.query.paid ? (o.balancePaise > 0 ? '<p class="okmsg" id="pay">Thank you! We are confirming your payment with the bank. This page will show the receipt in a minute.</p>' : '<p class="okmsg" id="pay">Payment received. Thank you!</p>') : '')
-    + (req.query.payfail ? '<p class="cancel" id="pay">The payment did not go through. Please try again, or pay by UPI or at the shop. If money left your account, show the bank message at the shop and we will sort it out.</p>' : '')
-    + (req.query.payerr ? '<p class="cancel" id="pay">Online payment is not available right now. Please pay by UPI or at the shop.</p>' : '') + online + upi;
-  const gst = o.gstPaise > 0 ? `<div class="line"><span>Taxable</span><span>${rupees(o.taxablePaise)}</span></div>
+  const online = due && integrations().payments ? `<a class="btn" href="/b/${e(o.token)}/pay">${T('Pay {amount} online', { amount: rupees(o.balancePaise) })}</a><p class="mono small center">${T('UPI, cards, net banking, wallets')}</p>` : '';
+  const upi = due && s.upiId ? `<a class="btn ${online ? 'ghost' : ''}" href="${e(upiLink(s.upiId, s.shopName, o.balancePaise, o.orderNo))}">${T('Pay {amount} by UPI app', { amount: rupees(o.balancePaise) })}</a>` : '';
+  const pay = (req.query.paid ? (o.balancePaise > 0 ? `<p class="okmsg" id="pay">${T('Thank you! We are confirming your payment with the bank. This page will show the receipt in a minute.')}</p>` : `<p class="okmsg" id="pay">${T('Payment received. Thank you!')}</p>`) : '')
+    + (req.query.payfail ? `<p class="cancel" id="pay">${T('The payment did not go through. Please try again, or pay by UPI or at the shop. If money left your account, show the bank message at the shop and we will sort it out.')}</p>` : '')
+    + (req.query.payerr ? `<p class="cancel" id="pay">${T('Online payment is not available right now. Please pay by UPI or at the shop.')}</p>` : '') + online + upi;
+  const gst = o.gstPaise > 0 ? `<div class="line"><span>${T('Taxable')}</span><span>${rupees(o.taxablePaise)}</span></div>
     <div class="line"><span>CGST ${o.gstRate / 2}% + SGST ${o.gstRate / 2}%</span><span>${rupees(o.gstPaise)}</span></div>` : '';
-  const custGst = o.customerGstin ? `<div class="line"><span>Customer GSTIN</span><span>${e(o.customerGstin)}</span></div>` : '';
-  const disc = o.discountPaise > 0 ? `<div class="line"><span>Discount</span><span>− ${rupees(o.discountPaise)}</span></div>` : '';
+  const custGst = o.customerGstin ? `<div class="line"><span>${T('Customer GSTIN')}</span><span>${e(o.customerGstin)}</span></div>` : '';
+  const disc = o.discountPaise > 0 ? `<div class="line"><span>${T('Discount')}</span><span>− ${rupees(o.discountPaise)}</span></div>` : '';
   const live = o.status !== 'delivered' && o.status !== 'cancelled';
   const stars = (n) => '★'.repeat(n) + '☆'.repeat(5 - n);
   const rate = o.status !== 'delivered' ? ''
-    : o.feedback?.rating ? `<div class="rated" id="rate"><b>${stars(o.feedback.rating)}</b><span>Thanks for rating us!</span>${o.feedback.comment ? `<q>${e(o.feedback.comment)}</q>` : ''}</div>`
-      : `<form class="rate" id="rate" method="post" action="/b/${e(o.token)}/feedback"><b>How did we do?</b>
+    : o.feedback?.rating ? `<div class="rated" id="rate"><b>${stars(o.feedback.rating)}</b><span>${T('Thanks for rating us!')}</span>${o.feedback.comment ? `<q>${e(o.feedback.comment)}</q>` : ''}</div>`
+      : `<form class="rate" id="rate" method="post" action="/b/${e(o.token)}/feedback"><b>${T('How did we do?')}</b>
         <div class="stars">${[5, 4, 3, 2, 1].map((n) => `<input type="radio" name="rating" id="r${n}" value="${n}" required><label for="r${n}" title="${n} star${n > 1 ? 's' : ''}">★</label>`).join('')}</div>
-        <textarea name="comment" maxlength="300" placeholder="Anything we can do better? (optional)"></textarea><button class="btn">Send rating</button></form>`;
-  const notes = o.notes ? `<p class="mono small notes">Garment notes: ${e(o.notes)}</p>` : '';
-  const issueBox = o.status === 'cancelled' ? '' : `<details class="issue" id="issue" ${req.query.issueerr ? 'open' : ''}><summary>Something wrong? Report a problem</summary>
-    ${req.query.issue ? `<p class="okmsg">Thanks. We got it (${e(String(req.query.issue).slice(0, 12))}). The shop will call or WhatsApp you.</p>` : ''}
-    ${req.query.issueerr ? `<p class="cancel">${e(String(req.query.issueerr).slice(0, 120))}</p>` : ''}
-    <form method="post" action="/b/${e(o.token)}/issue"><select name="topic" required aria-label="What is it about"><option value="">What is it about?</option>${ISSUE_TOPICS.map((t) => `<option>${e(t)}</option>`).join('')}</select>
-    <textarea name="message" maxlength="600" required placeholder="Tell us what happened"></textarea><button class="btn ghost">Send to the shop</button></form></details>`;
+        <textarea name="comment" maxlength="300" placeholder="${T('Anything we can do better? (optional)')}"></textarea><button class="btn">${T('Send rating')}</button></form>`;
+  const notes = o.notes ? `<p class="mono small notes">${T('Garment notes: {notes}', { notes: o.notes })}</p>` : '';
+  const issueBox = o.status === 'cancelled' ? '' : `<details class="issue" id="issue" ${req.query.issueerr ? 'open' : ''}><summary>${T('Something wrong? Report a problem')}</summary>
+    ${req.query.issue ? `<p class="okmsg">${T('Thanks. We got it ({no}). The shop will call or WhatsApp you.', { no: String(req.query.issue).slice(0, 12) })}</p>` : ''}
+    ${req.query.issueerr ? `<p class="cancel">${T(String(req.query.issueerr).slice(0, 120))}</p>` : ''}
+    <form method="post" action="/b/${e(o.token)}/issue"><select name="topic" required aria-label="${T('What is it about?')}"><option value="">${T('What is it about?')}</option>${ISSUE_TOPICS.map((t) => `<option value="${e(t)}">${T(t)}</option>`).join('')}</select>
+    <textarea name="message" maxlength="600" required placeholder="${T('Tell us what happened')}"></textarea><button class="btn ghost">${T('Send to the shop')}</button></form></details>`;
   const MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', online: 'Online' };
-  const receipts = (o.payments || []).length ? `<div class="receipts"><b>Receipts</b>${o.payments.map((p) => `<a href="/b/${e(o.token)}/r/${e(p.receiptNo || '')}"><span>${e(p.receiptNo || '—')} · ${formatDate(p.at)} · ${MODE[p.mode] || e(p.mode)}</span><span>${rupees(p.amountPaise)}</span></a>`).join('')}${(o.refunds || []).map((r) => `<div class="rf"><span>${e(r.refundNo)} · ${formatDate(r.at)} · refunded by ${MODE[r.mode] || e(r.mode)}</span><span>−${rupees(r.amountPaise)}</span></div>`).join('')}</div>` : '';
-  res.type('html').send(page(s, `Bill ${o.orderNo}`, `
-    <div class="head"><div><div class="mono small">${o.gstPaise > 0 ? 'TAX INVOICE' : 'BILL'}</div><div class="no">${e(o.orderNo)}</div></div><span class="pill ${o.status}">${label}</span></div>
-    <p class="mono small">${e(o.customerName)} · ${formatDate(o.createdAt)}<br>Ready by ${formatDate(o.dueDate)}</p>
+  const receipts = (o.payments || []).length ? `<div class="receipts"><b>${T('Receipts')}</b>${o.payments.map((p) => `<a href="/b/${e(o.token)}/r/${e(p.receiptNo || '')}"><span>${e(p.receiptNo || '—')} · ${formatDate(p.at, lang)} · ${T(MODE[p.mode] || p.mode)}</span><span>${rupees(p.amountPaise)}</span></a>`).join('')}${(o.refunds || []).map((r) => `<div class="rf"><span>${e(r.refundNo)} · ${formatDate(r.at, lang)} · ${T('refunded by {mode}', { mode: tr(lang, MODE[r.mode] || r.mode) })}</span><span>−${rupees(r.amountPaise)}</span></div>`).join('')}</div>` : '';
+  const gallery = photos.length ? `<div class="photos"><b>${T('Photos taken at the counter')}</b><p>${T('These show how your clothes were when we received them.')}</p>
+    <div>${photos.map((p, i) => `<a href="/b/${e(o.token)}/photo/${p._id}"><img src="/b/${e(o.token)}/photo/${p._id}" loading="lazy" alt="${e(p.note) || T('Photo {n}', { n: i + 1 })}">${p.note ? `<span>${e(p.note)}</span>` : ''}</a>`).join('')}</div></div>` : '';
+  res.type('html').send(page(s, tr(lang, 'Bill {no}', { no: o.orderNo }), `
+    <div class="head"><div><div class="mono small">${T(o.gstPaise > 0 ? 'Tax invoice' : 'Bill')}</div><div class="no">${e(o.orderNo)}</div></div><span class="pill ${o.status}">${T(label)}</span></div>
+    <p class="mono small">${e(o.customerName)} · ${formatDate(o.createdAt, lang)}<br>${T('Ready by {date}', { date: formatDate(o.dueDate, lang) })}</p>
     ${track}${rate}
-    <table>${rows}</table>${notes}
+    <table>${rows}</table>${notes}${gallery}
     ${disc}${gst}${custGst}
-    <div class="tot"><span>Total</span><b>${rupees(o.totalPaise)}</b></div>
-    <div class="line"><span>Paid</span><span>${rupees(o.paidPaise)}</span></div>
-    <div class="line bal"><span>Balance</span><span>${rupees(o.balancePaise)}</span></div>
-    ${receipts}${pay}<a class="btn ghost" href="/b/${e(o.token)}/pdf">Download PDF bill</a>${issueBox}
-    <a class="btn ghost" href="/my?ref=${e(o.orderNo)}">All my orders &amp; book a pickup</a>
-    <p class="mono small foot">${e(s.shopName)}${s.address ? ' · ' + e(s.address) : ''}${s.phone ? ' · ' + e(s.phone) : ''}${o.gstin ? '<br>GSTIN ' + e(o.gstin) : ''}<br>${e(s.billFooter || '')}${live ? '<br>This page updates by itself.' : ''}</p>`, live));
+    <div class="tot"><span>${T('Total')}</span><b>${rupees(o.totalPaise)}</b></div>
+    <div class="line"><span>${T('Paid')}</span><span>${rupees(o.paidPaise)}</span></div>
+    <div class="line bal"><span>${T('Balance')}</span><span>${rupees(o.balancePaise)}</span></div>
+    ${receipts}${pay}<a class="btn ghost" href="/b/${e(o.token)}/pdf">${T('Download PDF bill')}</a>${issueBox}
+    <a class="btn ghost" href="/my?ref=${e(o.orderNo)}">${T('All my orders & book a pickup')}</a>
+    <p class="mono small foot">${e(s.shopName)}${s.address ? ' · ' + e(s.address) : ''}${s.phone ? ' · ' + e(s.phone) : ''}${o.gstin ? '<br>GSTIN ' + e(o.gstin) : ''}<br>${e(s.billFooter || '')}${live ? `<br>${T('This page updates by itself.')}` : ''}</p>`, live, T('Bill & tracking'), lang));
+}));
+
+// Garment photos for the customer: only with their own bill link.
+app.get('/b/:token/photo/:id', wrap(async (req, res) => {
+  const o = await findByToken(String(req.params.token));
+  const p = o && mongoose.isValidObjectId(req.params.id) ? await GarmentPhoto.findOne({ _id: req.params.id, order: o._id }).select('+data').lean() : null;
+  if (!p) return res.status(404).send('Photo not found');
+  sendPhoto(res, p);
 }));
 
 // A receipt for one payment: printable, and the same number the customer got on WhatsApp.
@@ -1807,19 +1954,21 @@ app.get('/b/:token/r/:receiptNo', wrap(async (req, res) => {
   const p = o?.payments?.find((x) => x.receiptNo && x.receiptNo === String(req.params.receiptNo));
   const s = await shop();
   res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
-  if (!o || !p) return res.status(404).type('html').send(page(s, 'Receipt not found', '<p class="muted">This receipt link is not valid.</p>'));
+  const lang = req.lang || o?.lang || 'en';
   const e = escapeHtml;
-  const MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', online: 'Paid online' };
-  res.type('html').send(page(s, `Receipt ${p.receiptNo}`, `
-    <div class="head"><div><div class="mono small">PAYMENT RECEIPT</div><div class="no">${e(p.receiptNo)}</div></div><span class="pill delivered">Paid</span></div>
-    <p class="mono small">${e(o.customerName)} · ${e(o.customerPhone)}<br>${new Date(p.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })}</p>
-    <div class="tot"><span>Amount received</span><b>${rupees(p.amountPaise)}</b></div>
-    <div class="line"><span>For bill</span><span>${e(o.orderNo)} (${rupees(o.totalPaise)})</span></div>
-    <div class="line"><span>Paid by</span><span>${MODE[p.mode] || e(p.mode)}${p.gatewayId ? ` · ref ${e(p.gatewayId)}` : ''}</span></div>
-    <div class="line"><span>Received by</span><span>${e(p.by?.name || '—')}</span></div>
-    <div class="line bal"><span>Balance on this bill</span><span>${rupees(o.balancePaise)}</span></div>
-    <a class="btn ghost" href="/b/${e(o.token)}">View bill &amp; tracking</a>
-    <p class="mono small foot">${e(s.shopName)}${s.address ? ' · ' + e(s.address) : ''}${s.phone ? ' · ' + e(s.phone) : ''}${o.gstin ? '<br>GSTIN ' + e(o.gstin) : ''}</p>`, false));
+  const T = (x, v) => e(tr(lang, x, v));
+  if (!o || !p) return res.status(404).type('html').send(page(s, tr(lang, 'Receipt not found'), `<p class="muted">${T('This receipt link is not valid.')}</p>`, false, T('Bill & tracking'), lang));
+  const MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', online: 'Online' };
+  res.type('html').send(page(s, tr(lang, 'Receipt {no}', { no: p.receiptNo }), `
+    <div class="head"><div><div class="mono small">${T('Payment receipt')}</div><div class="no">${e(p.receiptNo)}</div></div><span class="pill delivered">${T('Paid')}</span></div>
+    <p class="mono small">${e(o.customerName)} · ${e(o.customerPhone)}<br>${e(dateText(lang, new Date(p.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })))}</p>
+    <div class="tot"><span>${T('Amount received')}</span><b>${rupees(p.amountPaise)}</b></div>
+    <div class="line"><span>${T('For bill')}</span><span>${e(o.orderNo)} (${rupees(o.totalPaise)})</span></div>
+    <div class="line"><span>${T('Paid by')}</span><span>${T(MODE[p.mode] || p.mode)}${p.gatewayId ? ` · ref ${e(p.gatewayId)}` : ''}</span></div>
+    <div class="line"><span>${T('Received by')}</span><span>${e(p.by?.name || '—')}</span></div>
+    <div class="line bal"><span>${T('Balance on this bill')}</span><span>${rupees(o.balancePaise)}</span></div>
+    <a class="btn ghost" href="/b/${e(o.token)}">${T('View bill & tracking')}</a>
+    <p class="mono small foot">${e(s.shopName)}${s.address ? ' · ' + e(s.address) : ''}${s.phone ? ' · ' + e(s.phone) : ''}${o.gstin ? '<br>GSTIN ' + e(o.gstin) : ''}</p>`, false, T('Bill & tracking'), lang));
 }));
 
 // ---------- Android app (Play Store) support ----------
@@ -1843,25 +1992,27 @@ app.get('/app', wrap(async (req, res) => {
   if (req.user) return res.redirect(req.user.role === 'owner' ? '/#/dashboard' : '/#/new');
   if (req.customer) return res.redirect('/my');
   const s = await shop();
-  res.type('html').send(page(s, 'Welcome', `<div class="welcome"><div class="small">Welcome to</div><h1>${escapeHtml(s.shopName)}</h1>
-    <div class="small">${isWashbae(s) ? 'Live Laundry with Care · ' : ''}Laundry &amp; dry clean${s.address ? ' · ' + escapeHtml(s.address) : ''}</div>
-    <ul><li>Doorstep pickup &amp; delivery</li><li>Safe &amp; gentle cleaning that keeps clothes fresh</li><li>Track every order live</li><li>Pay by UPI and get receipts on WhatsApp</li></ul></div>
-    <a class="btn" href="/book">Book a free pickup</a>
-    <a class="btn ghost" href="/my">Track my orders &amp; pay</a>
-    <p class="mono small foot" style="margin-top:28px">Work at ${escapeHtml(s.shopName)}? <a href="/#/login">Staff login</a><br>
-    <a href="/privacy">Privacy policy</a> · <a href="/delete-account">Delete my account</a></p>`, false, 'Laundry app'));
+  const lang = req.lang || 'en';
+  const T = (x, v) => escapeHtml(tr(lang, x, v));
+  res.type('html').send(page(s, tr(lang, 'Welcome'), `<div class="welcome"><div class="small">${T('Welcome to')}</div><h1>${escapeHtml(s.shopName)}</h1>
+    <div class="small">${isWashbae(s) ? 'Live Laundry with Care · ' : ''}${T('Laundry & dry clean')}${s.address ? ' · ' + escapeHtml(s.address) : ''}</div>
+    <ul>${['Doorstep pickup & delivery', 'Safe & gentle cleaning that keeps clothes fresh', 'Track every order live', 'Pay by UPI and get receipts on WhatsApp'].map((x) => `<li>${T(x)}</li>`).join('')}</ul></div>
+    <a class="btn" href="/book">${T('Book a free pickup')}</a>
+    <a class="btn ghost" href="/my">${T('Track my orders & pay')}</a>
+    <p class="mono small foot" style="margin-top:28px"><a href="/#/login">${T('Staff login')}</a><br>
+    <a href="/privacy">${T('Privacy policy')}</a> · <a href="/delete-account">${T('Delete my account')}</a></p>`, false, T('Laundry app'), lang));
 }));
 app.get('/privacy', wrap(async (req, res) => {
   const s = await shop();
   const e = escapeHtml;
   const contact = [s.phone && `phone ${e(s.phone)}`, s.address && e(s.address)].filter(Boolean).join(' · ') || 'the shop counter';
-  res.type('html').send(page(s, 'Privacy policy', `<h1 style="margin:8px 0 4px">Privacy policy</h1><p class="mono small">Last updated 18 December 2026</p>
+  res.type('html').send(page(s, 'Privacy policy', `<h1 style="margin:8px 0 4px">Privacy policy</h1><p class="mono small">Last updated 23 December 2026</p>
   <div class="card legal">
   <p>This policy covers the ${e(s.shopName)} app and website (washbae.onrender.com), run by ${e(s.shopName)}, a laundry business.</p>
   <h3>What we collect</h3>
-  <ul><li><b>Customers:</b> your name, mobile number, pickup and delivery addresses, your orders (items, prices, notes about your clothes), payments, and any rating or comment you give.</li>
+  <ul><li><b>Customers:</b> your name, mobile number, pickup and delivery addresses, your orders (items, prices, notes about your clothes), photos of your clothes if we take them at the counter to record stains or damage, payments, and any rating or comment you give.</li>
   <li><b>Staff:</b> name, role and the bills and tasks they handle.</li>
-  <li><b>Technical:</b> a login cookie that keeps you signed in. We do not use advertising or tracking cookies and we do not collect location, contacts, photos or device identifiers.</li></ul>
+  <li><b>Technical:</b> a login cookie that keeps you signed in. We do not use advertising or tracking cookies and we do not collect location, contacts, the photos on your phone or device identifiers.</li></ul>
   <h3>Why we use it</h3>
   <p>To bill and track your laundry, collect and deliver it, send you order updates and receipts, take payments, answer questions, and keep the accounts the law requires. Offers are only sent if you leave "Send me offers" switched on.</p>
   <h3>Who we share it with</h3>
@@ -1872,7 +2023,7 @@ app.get('/privacy', wrap(async (req, res) => {
   <h3>Security and storage</h3>
   <p>Data travels over encrypted HTTPS connections and is stored in a secured cloud database. Login codes expire in 10 minutes and are stored only in scrambled form.</p>
   <h3>How long we keep it</h3>
-  <p>Your account details are kept until you delete your account. Bills and payment records are kept for as long as Indian tax and accounting law requires (usually 8 years), then deleted. Message logs are deleted after 90 days.</p>
+  <p>Your account details are kept until you delete your account. Bills and payment records are kept for as long as Indian tax and accounting law requires (usually 8 years), then deleted. Message logs are deleted after 90 days. Photos of clothes are deleted 14 days after delivery (90 days if you report a problem with that order), and never later than 60 days after they are taken otherwise.</p>
   <h3>Your choices</h3>
   <p>You can see and change your details in the app under My details, switch off offers, and <a href="/delete-account">delete your account</a> at any time. You can also ask us to correct or delete your data.</p>
   <h3>Children</h3><p>The app is meant for adults and is not directed at children.</p>
@@ -1905,10 +2056,13 @@ const DEFAULT_LOGO = fileURLToPath(new URL('../public/brand/washbae-logo.png', i
 const isWashbae = (s) => /^washbae\b/i.test(String(s.shopName || 'Washbae'));
 const brandMark = (s) => (s.logoAt ? `<img class="wordmark" src="/logo?v=${new Date(s.logoAt).getTime()}" alt="${escapeHtml(s.shopName)}">`
   : isWashbae(s) ? `<img class="wordmark" src="/brand/washbae-wordmark.png" alt="${escapeHtml(s.shopName)}">` : `<span>${escapeHtml(s.shopName)}</span>`);
-function page(s, title, body, refresh = false, label = 'Bill &amp; tracking') {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-${refresh ? '<script src="/live.js" defer></script>' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png?v=3"><link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=3"><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=11"></head>
-<body><main class="bill"><div class="brand">${brandMark(s)}<i>${label}</i></div>${body}${s.hours ? `<p class="mono small foot">Open ${escapeHtml(s.hours)}</p>` : ''}</main></body></html>`;
+function page(s, title, body, refresh = false, label = 'Bill &amp; tracking', lang = null) {
+  const L = lang || 'en';
+  // The language switch is a plain link, so it works without scripts. Pages without a Tamil version pass no language.
+  const sw = lang ? `<a class="lang" href="?lang=${lang === 'ta' ? 'en' : 'ta'}" lang="${lang === 'ta' ? 'en' : 'ta'}">${lang === 'ta' ? 'English' : 'தமிழ்'}</a>` : '';
+  return `<!doctype html><html lang="${L}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+${refresh ? '<script src="/live.js?v=2" defer></script>' : ''}<title>${escapeHtml(title)} · ${escapeHtml(s.shopName)}</title><link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png?v=3"><link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=3"><link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/bill.css?v=12"></head>
+<body><main class="bill"><div class="brand">${brandMark(s)}<i>${label}</i>${sw}</div>${body}${s.hours ? `<p class="mono small foot">${escapeHtml(tr(L, 'Open {hours}', { hours: s.hours }))}</p>` : ''}</main></body></html>`;
 }
 
 // Code and pages are re-checked on every load (cheap 304s), so phones always get the newest version; fonts and icons are cached.
@@ -1925,13 +2079,14 @@ function critical(kind, detail) {
   later(() => msg.shop('system problem', kind, 'Washbae app', '-', String(detail).slice(0, 200)));
 }
 app.use((err, req, res, next) => {
-  if (err instanceof InputError) return res.status(400).json({ error: err.message });
+  const lang = /^\/api\/(public|my)\//.test(req.path) ? req.lang : 'en';
+  if (err instanceof InputError) return res.status(400).json({ error: tr(lang, err.message) });
   if (err?.name === 'ValidationError') return res.status(400).json({ error: 'Some details are missing or wrong' });
   if (err?.code === 11000) return res.status(409).json({ error: 'That already exists' });
   console.error(err);
   ErrorLog.create({ source: 'server', message: String(err?.message || err).slice(0, 300), where: `${req.method} ${req.path}`.slice(0, 120), user: req.user?.name }).catch(() => {});
   if (/^\/(api\/(public\/book|my\/book|orders|razorpay)|b\/)/.test(req.path)) critical(`error ${req.method} ${req.path.split('/').slice(0, 3).join('/')}`, `${req.method} ${req.path}: ${err?.message || err}`);
-  res.status(500).json({ error: 'Something went wrong. Try again.' });
+  res.status(500).json({ error: tr(lang, 'Something went wrong. Try again.') });
 });
 
 mongoose.set('strictQuery', true);
