@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizePhone, priceItems, dueDate, istDayRange, rupees, billMessage, whatsappLink, escapeHtml, InputError,
+  normalizePhone, priceItems, dueDate, istDayRange, rupees, billMessage, whatsappLink, escapeHtml, InputError, rupeesOrZero,
 } from '../server/bill.js';
 import { PRICES } from '../server/prices.js';
 
@@ -148,4 +148,11 @@ test('expandRacks turns ranges into rack labels', async () => {
   assert.deepEqual(expandRacks(''), []);
   assert.throws(() => expandRacks('A5-A1'), InputError);
   assert.throws(() => expandRacks('A1-B3'), InputError);
+});
+
+test('zero is a real answer for a drawer count or opening balance, but not for a payment', () => {
+  for (const z of ['0', '0.00', '00', ' 0 ', 0]) assert.equal(rupeesOrZero(z), 0);
+  assert.equal(rupeesOrZero('12.50'), 1250);
+  for (const bad of ['', null, '-1', 'abc']) assert.throws(() => rupeesOrZero(bad), InputError);
+  assert.throws(() => parseRupees('0'), InputError);
 });

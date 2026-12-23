@@ -5,7 +5,7 @@ import {
   Order, User, Supplier, Expense, CashEntry, CashClose, StockItem, StockMove, TallyExport, Settings, nextExpenseNo, nextCashNo,
 } from './models.js';
 import { currentBranch, needBranch, allowedBranches, settingsId, BRANCH_BOOKS } from './branches.js';
-import { InputError, parseRupees, istDateRange, istYmd, csvRow, paiseToAmount } from './bill.js';
+import { InputError, parseRupees, rupeesOrZero, istDateRange, istYmd, csvRow, paiseToAmount } from './bill.js';
 import {
   CATEGORIES, CATEGORY, CORE_LEDGERS, ENTRY_TYPES, ledgerNames, gstin, splitGst, cashBook, profitAndLoss, gstSummary,
   tallyVouchers, tallyLedgers, tallyVouchersXml, tallyMastersXml,
@@ -18,7 +18,7 @@ const money = (v, label) => {
   if (!(p > 0)) throw new InputError(`Enter ${label}`);
   return p;
 };
-const optMoney = (v) => (String(v ?? '').trim() === '' ? 0 : parseRupees(v));
+const optMoney = (v) => (String(v ?? '').trim() === '' ? 0 : rupeesOrZero(v));
 const noonIST = (ymd) => new Date(istDateRange(ymd).start.getTime() + 12 * 3600000);
 
 export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, resetShop }) {
@@ -243,7 +243,7 @@ export function mountBooks(app, { wrap, needLogin, needOwner, text, me, shop, re
     const { start, end } = istDateRange(day);
     if (start > new Date()) throw new InputError('That day has not started yet');
     if (await CashClose.exists({ day })) throw new InputError('This day is already closed');
-    const counted = parseRupees(req.body?.counted ?? '');
+    const counted = rupeesOrZero(req.body?.counted ?? '');
     const expected = (await bookData(start, end)).closing.cash;
     const diff = counted - expected;
     const note = text(req.body?.note, 120, 'note');

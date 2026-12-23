@@ -15,7 +15,7 @@ import {
 } from './models.js';
 import {
   InputError, expandRacks, normalizePhone, priceItems, computeTotals, dueDate, istDayRange, istDateRange, istYmd, rupees, formatDate,
-  billMessage, readyMessage, receiptMessage, reminderMessage, feedbackMessage, onTheWayMessage, whatsappLink, parseRupees, upiLink, escapeHtml,
+  billMessage, readyMessage, receiptMessage, reminderMessage, feedbackMessage, onTheWayMessage, whatsappLink, parseRupees, isZero, upiLink, escapeHtml,
   csvRow, paiseToAmount,
 } from './bill.js';
 import { writeInvoicePdf } from './pdf.js';
@@ -764,14 +764,14 @@ app.post('/api/orders', needLogin, wrap(async (req, res) => {
   items.forEach((it) => { it.service = list.find((p) => p.code === it.code)?.group; });
 
   let discountPaise = 0;
-  if (String(b.discount ?? '').trim() !== '' && String(b.discount).trim() !== '0') {
+  if (String(b.discount ?? '').trim() !== '' && !isZero(b.discount)) {
     if (!(req.user.role === 'owner' || req.user.canDiscount)) throw new InputError('You are not allowed to give discounts');
     discountPaise = parseRupees(b.discount);
   }
   const t = computeTotals(grossPaise, discountPaise, s.gstRate || 0, s.gstInclusive !== false);
 
   const payments = [];
-  if (b.payment && String(b.payment.amount ?? '').trim() !== '') {
+  if (b.payment && String(b.payment.amount ?? '').trim() !== '' && !isZero(b.payment.amount)) {
     const amountPaise = parseRupees(b.payment.amount);
     if (amountPaise > t.totalPaise) throw new InputError('Advance is more than the bill total');
     if (!['cash', 'upi', 'card'].includes(b.payment.mode)) throw new InputError('Choose cash, UPI or card');

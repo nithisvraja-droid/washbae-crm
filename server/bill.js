@@ -184,6 +184,10 @@ export function parseRupees(input) {
   return paise;
 }
 
+/** For boxes where nothing is a real answer: an empty drawer, no opening balance, no advance. */
+export const isZero = (input) => /^0+(\.0{0,2})?$/.test(String(input ?? '').trim());
+export const rupeesOrZero = (input) => (isZero(input) ? 0 : parseRupees(input));
+
 /** UPI deep link that opens GPay/PhonePe/Paytm with the amount filled in. */
 export function upiLink(upiId, payeeName, amountPaise, note) {
   const q = new URLSearchParams({ pa: upiId, pn: payeeName, am: (amountPaise / 100).toFixed(2), cu: 'INR', tn: note });
