@@ -165,3 +165,20 @@ test('each branch goes live on its own', async ({ playwright, baseURL }) => {
   const g = await (await tiruppur.get('/api/golive')).json();
   expect(g).toMatchObject({ branchName: 'Tiruppur', firstBill: 'WT-0001' });
 });
+
+test('leaving a page while it is still loading does not freeze the buttons', async ({ page }) => {
+  await staffLogin(page);
+  await expect(page.locator('#brsel')).toHaveValue('erode');
+  // The owner changes branch, and opens another page before the dashboard has arrived.
+  await page.route('**/api/dashboard*', async (r) => { await new Promise((x) => setTimeout(x, 1500)); await r.continue().catch(() => {}); });
+  await page.goto('/#/dashboard');
+  const slow = page.waitForRequest((r) => r.url().includes('/api/dashboard') && r.headers()['x-branch'] === 'tiruppur');
+  await page.locator('#brsel').selectOption('tiruppur');
+  await slow;
+  await page.goto('/#/orders');
+  await expect(page.locator('#q')).toBeVisible();
+  const back = page.waitForRequest((r) => r.url().includes('/api/orders') && r.headers()['x-branch'] === 'erode');
+  await page.locator('#brsel').selectOption('erode');
+  await back;
+  await expect(page.locator('#brsel')).toHaveValue('erode');
+});

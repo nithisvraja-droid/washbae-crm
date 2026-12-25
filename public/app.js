@@ -93,10 +93,14 @@ function toast(msg, err = false) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.remove(), 2800);
 }
+// One press at a time, per page. A page left while it was still loading never finishes (see stale), so the
+// lock belongs to the page it was taken on: otherwise every button would stay dead until a reload.
+let actLock = null;
 async function act(fn) {
-  if (state.busy) return;
-  state.busy = true;
-  try { await fn(); } catch (e) { toast(e.message, true); } finally { state.busy = false; }
+  if (actLock?.page === pageSeq) return;
+  const mine = { page: pageSeq };
+  actLock = mine;
+  try { await fn(); } catch (e) { toast(e.message, true); } finally { if (actLock === mine) actLock = null; }
 }
 const seg = (id, options, on) => `<div class="seg" id="${id}">${options.map(([v, t]) => `<button type="button" data-v="${v}" class="${v === on ? 'on' : ''}">${t}</button>`).join('')}</div>`;
 function bindSeg(id, onPick) {
